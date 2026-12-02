@@ -2457,8 +2457,6 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97bac86ae3dde93fc3951e790951caea739ff39a6c89d909cdaf1d9278dbb1bd"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2560,7 +2558,7 @@ dependencies = [
 
 [[package]]
 name = "fake-claude"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "serde_json",
  "tokio",
@@ -9094,7 +9092,7 @@ checksum = "626c4bac6755d76ffc12cb01b2eac751db1996b9e0041de9aa02c8c211ddc82c"
 
 [[package]]
 name = "will-app"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -9141,7 +9139,7 @@ dependencies = [
 
 [[package]]
 name = "will-browser"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "axum",
  "chrono",
@@ -9163,7 +9161,7 @@ dependencies = [
 
 [[package]]
 name = "will-client"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "bytes",
  "futures",
@@ -9187,7 +9185,7 @@ dependencies = [
 
 [[package]]
 name = "will-core"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9205,7 +9203,7 @@ dependencies = [
 
 [[package]]
 name = "will-engine"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9230,7 +9228,7 @@ dependencies = [
 
 [[package]]
 name = "will-google"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -9261,7 +9259,7 @@ dependencies = [
 
 [[package]]
 name = "will-ia"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "anyhow",
  "chrono",
@@ -9282,7 +9280,7 @@ dependencies = [
 
 [[package]]
 name = "will-mcp"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "axum",
@@ -9309,7 +9307,7 @@ dependencies = [
 
 [[package]]
 name = "will-platform"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "block2 0.6.2",
  "cpal",
@@ -9330,7 +9328,7 @@ dependencies = [
 
 [[package]]
 name = "will-realtime"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -9355,7 +9353,7 @@ dependencies = [
 
 [[package]]
 name = "will-scheduler"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9376,7 +9374,7 @@ dependencies = [
 
 [[package]]
 name = "will-server"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "anyhow",
  "argon2",
@@ -9432,7 +9430,7 @@ dependencies = [
 
 [[package]]
 name = "will-setup"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "anyhow",
  "chrono",
@@ -9448,7 +9446,7 @@ dependencies = [
 
 [[package]]
 name = "will-storage"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -9471,7 +9469,7 @@ dependencies = [
 
 [[package]]
 name = "will-tasks"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9488,7 +9486,7 @@ dependencies = [
 
 [[package]]
 name = "will-telegram"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9513,7 +9511,7 @@ dependencies = [
 
 [[package]]
 name = "will-telemetry"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "chrono",
  "gethostname",
@@ -9534,7 +9532,7 @@ dependencies = [
 
 [[package]]
 name = "will-triggers"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9550,7 +9548,7 @@ dependencies = [
 
 [[package]]
 name = "will-whatsapp"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

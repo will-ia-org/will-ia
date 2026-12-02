@@ -43,9 +43,11 @@ default-members = [
   "crates/will-ia",
   "crates/will-setup",
 ]
+# Cópias corrigidas de crates de terceiros (ver `[patch.crates-io]`): fora do workspace.
+exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.38"
+version = "0.1.39"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/will-ia-org/will-ia"
@@ -152,3 +154,9 @@ all = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# epaint 0.37.0 com a correção da quebra de linha de palavra longa em rótulo que
+# começa no meio da linha (`vendor/epaint/README-will-ia.md`). Remover ao subir
+# para um egui que já traga a correção.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
