@@ -56,8 +56,9 @@ pub fn palette(dark: bool) -> &'static Palette {
 pub const FONT_MEDIUM: &str = "inter-medium";
 pub const FONT_SEMIBOLD: &str = "inter-semibold";
 
-/// Fonte Inter embutida (OFL) como proporcional padrão, Noto Emoji como reserva
-/// para emoji e as fontes do egui para os demais símbolos.
+/// Fonte Inter embutida (OFL) como proporcional padrão, Noto Color Emoji para
+/// emoji (com a Noto Emoji monocromática de reserva) e as fontes do egui para
+/// os demais símbolos.
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::epaint::text::{FontData, FontDefinitions, FontFamily};
     let mut fonts = FontDefinitions::default();
@@ -79,8 +80,15 @@ pub fn install_fonts(ctx: &egui::Context) {
             "../assets/fonts/Inter-SemiBold.ttf"
         ))),
     );
-    // Noto Emoji (OFL, monocromático): cobertura completa de emoji. O egui não
-    // desenha fontes coloridas, então os emoji saem na cor do texto.
+    // Noto Color Emoji (OFL, COLRv1): emoji nas cores originais. Precisa da
+    // feature `color_fonts` do epaint (ver Cargo.toml).
+    fonts.font_data.insert(
+        "noto-color-emoji".into(),
+        std::sync::Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/NotoColorEmoji-COLRv1.ttf"
+        ))),
+    );
+    // Noto Emoji (OFL, monocromático): reserva para o que a colorida não tiver.
     fonts.font_data.insert(
         "noto-emoji".into(),
         std::sync::Arc::new(FontData::from_static(include_bytes!(
@@ -100,8 +108,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         .cloned()
         .unwrap_or_default();
     fallback.insert(0, "noto-emoji".to_string());
+    fallback.insert(0, "noto-color-emoji".to_string());
     fallback.push("emoji-icon-font".to_string());
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+        mono.push("noto-color-emoji".to_string());
         mono.push("noto-emoji".to_string());
         mono.push("emoji-icon-font".to_string());
     }
