@@ -329,7 +329,7 @@ fn open_stream(
                 tracing::warn!(error = %e, "gravação de conversa: stream");
                 // Só o microfone derruba a gravação; sem a saída do sistema o
                 // canal direito segue em silêncio.
-                if matches!(source, Source::Mic) {
+                if matches!(source, Source::Mic) && e.kind() != cpal::ErrorKind::Xrun {
                     *shared.error.lock() = Some(e.to_string());
                 }
             },

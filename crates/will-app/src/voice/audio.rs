@@ -717,6 +717,13 @@ impl Recorder {
             {
                 let rt = rt_err.clone();
                 move |e| {
+                    // Xrun (buffer overrun/underrun) é só um glitch: no WASAPI o
+                    // Windows sinaliza descontinuidade com o buffer curto (~30 ms)
+                    // e isso abortava o ditado inteiro. Só erro de verdade é fatal.
+                    if e.kind() == cpal::ErrorKind::Xrun {
+                        tracing::debug!(error = %e, "gravador de ditado: xrun ignorado");
+                        return;
+                    }
                     tracing::warn!(error = %e, "gravador de ditado");
                     *rt.lock() = Some(e.to_string());
                 }
