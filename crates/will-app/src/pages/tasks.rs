@@ -109,6 +109,20 @@ impl Row {
         })
     }
 
+    /// A tarefa "toca" o período `[s, e)`? (regra do recorte Dia/Semana/Mês)
+    fn touches(&self, s: DateTime<Utc>, e: DateTime<Utc>) -> bool {
+        if self.start >= e {
+            return false;
+        }
+        match self.end {
+            Some(end) => end >= s,
+            // aberta e sem fim: segue valendo em todo período depois do início
+            // (a "eterna" em andamento tem que aparecer em Dia/Semana/Mês);
+            // fechada sem fim é só um instante
+            None => !self.done || self.start >= s,
+        }
+    }
+
     fn has_value(&self) -> bool {
         self.value_min.is_some() || self.value_max.is_some()
     }
@@ -925,7 +939,7 @@ impl TasksPage {
         };
         let (day, week, month) = (range(Scope::Day), range(Scope::Week), range(Scope::Month));
         let touches = |r: &Row, range: Option<(DateTime<Utc>, DateTime<Utc>)>| {
-            range.is_some_and(|(s, e)| r.start < e && r.end.unwrap_or(r.start) >= s)
+            range.is_some_and(|(s, e)| r.touches(s, e))
         };
         let mut t = ValueTotals::default();
         let mut any = false;
@@ -1004,7 +1018,7 @@ impl TasksPage {
             .filter(|r| self.show_done || !r.done)
             .filter(|r| match range {
                 // no recorte, só o que toca o período (tarefa sem fim = instante)
-                Some((s, e)) => r.start < e && r.end.unwrap_or(r.start) >= s,
+                Some((s, e)) => r.touches(s, e),
                 None => true,
             })
             // filtro de tags: nenhuma marcada = todas; senão, qualquer uma delas
@@ -2591,6 +2605,42 @@ mod tests {
         assert_eq!(relative_short(now, at(20 * 86_400)), "em 2 sem");
         assert_eq!(relative_short(now, at(-70 * 86_400)), "há 1 mês");
         assert_eq!(relative_short(now, at(200 * 86_400)), "em 6 meses");
+    }
+
+    #[test]
+    fn open_ended_running_task_shows_in_every_period() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 4, 12, 0, 0).unwrap();
+        let d = |n: i64| now + chrono::Duration::days(n);
+        let row = |start, end, done| Row {
+            id: "x".into(),
+            title: "t".into(),
+            description: String::new(),
+            start,
+            end,
+            done,
+            skipped: false,
+            priority: 2,
+            start_local: String::new(),
+            end_local: String::new(),
+            linked: false,
+            read_only: false,
+            tags: vec![],
+            value_min: None,
+            value_max: None,
+        };
+        // período: o dia de hoje
+        let (s, e) = (d(0) - chrono::Duration::hours(12), d(0) + chrono::Duration::hours(12));
+        // sem fim, começou há 40 dias, em andamento: tem que aparecer
+        let eterna = row(d(-40), None, false);
+        assert_eq!(eterna.state(now), State::Running);
+        assert!(eterna.touches(s, e), "tarefa em andamento sem fim sumiu do recorte");
+        // sem fim e ainda não começou: só entra se começa dentro do período
+        assert!(!row(d(3), None, false).touches(s, e));
+        assert!(row(now, None, false).touches(s, e));
+        // concluída sem fim, antiga: não é "em andamento", segue fora do recorte
+        assert!(!row(d(-40), None, true).touches(s, e));
+        // com fim no passado distante: fora
+        assert!(!row(d(-40), Some(d(-30)), false).touches(s, e));
     }
 
     #[test]
