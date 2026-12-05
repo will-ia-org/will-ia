@@ -1139,6 +1139,11 @@ impl Client {
         self.post("voice/summary", Some(json!({ "text": text })))
             .await
     }
+    /// Rascunho → prompt claro `{ prompt, usd }` (OpenAI no servidor). Não grava nada.
+    pub async fn refine_prompt(&self, text: &str) -> ApiResult {
+        self.post("prompt/refine", Some(json!({ "text": text })))
+            .await
+    }
     /// Texto → PCM16 LE mono (taxa no header `X-Sample-Rate`, 24 kHz) sintetizado
     /// no servidor com a voz do módulo. Devolve `(taxa, pcm)`.
     pub async fn voice_tts(&self, text: &str) -> Result<(u32, Vec<u8>), String> {

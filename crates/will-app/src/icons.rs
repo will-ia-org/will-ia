@@ -20,6 +20,8 @@ pub const REFRESH: MaterialIcon = m::ICON_REFRESH;
 pub const DONE_ALL: MaterialIcon = m::ICON_DONE_ALL;
 pub const SEND: MaterialIcon = m::ICON_SEND;
 pub const MIC: MaterialIcon = m::ICON_MIC;
+pub const AUTO_AWESOME: MaterialIcon = m::ICON_AUTO_AWESOME;
+pub const UNDO: MaterialIcon = m::ICON_UNDO;
 pub const ATTACH: MaterialIcon = m::ICON_ATTACH_FILE;
 pub const ARROW_UPWARD: MaterialIcon = m::ICON_ARROW_UPWARD;
 pub const ARROW_DOWNWARD: MaterialIcon = m::ICON_ARROW_DOWNWARD;
@@ -69,6 +71,8 @@ pub const ALL: &[(&str, MaterialIcon)] = &[
     ("REFRESH", REFRESH),
     ("SEND", SEND),
     ("MIC", MIC),
+    ("AUTO_AWESOME", AUTO_AWESOME),
+    ("UNDO", UNDO),
     ("ATTACH", ATTACH),
     ("ARROW_UPWARD", ARROW_UPWARD),
     ("VISIBILITY", VISIBILITY),

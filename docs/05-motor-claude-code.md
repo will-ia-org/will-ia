@@ -87,6 +87,8 @@ Sem prompt de thread, o geral vai como está. Com prompt de thread, cada camada 
 
 O prompt da thread tem teto de `THREAD_PROMPT_MAX_CHARS` (8000) caracteres, porque o texto vai na linha de comando.
 
+**Editor (app):** o modal do prompt tem **Falar** (grava, transcreve com o Whisper do módulo de voz e anexa ao fim do texto), **Melhorar** (`POST /api/prompt/refine`: reescreve o rascunho como prompt claro em seções, substitui o texto na tela) e **Desfazer** (volta ao de antes). Nenhum dos três grava; só **Salvar** persiste.
+
 **Texto alterado depois que a conversa começou.** O `claude` grava o prompt de sistema na primeira mensagem da sessão e, num `--resume`, continua usando o gravado até a conversa ser compactada. Para o texto novo valer já:
 
 1. Ao criar uma sessão, o runner guarda a impressão digital do prompt (`prompt_hash`, SHA-256 curto) e o servidor a grava em `threads.session_prompt_hash`.

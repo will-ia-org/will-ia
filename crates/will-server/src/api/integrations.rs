@@ -372,6 +372,69 @@ pub async fn voice_summary(
     Ok(Json(json!({ "summary": sum.script, "usd": usd })))
 }
 
+/// Instrução de sistema do "Melhorar" do editor de prompt da thread.
+const REFINE_PROMPT_SYSTEM: &str = "Você transforma um rascunho (muitas vezes ditado por voz, \
+desorganizado, com repetições e vícios de fala) em um PROMPT DE SISTEMA excelente para um \
+assistente de IA.\n\
+\n\
+Como escrever:\n\
+- Preserve a intenção e TODAS as exigências do rascunho. Não invente regras, fatos, \
+  ferramentas ou restrições que o autor não disse.\n\
+- Escreva no mesmo idioma do rascunho, em instruções diretas e afirmativas (\"Você é…\", \
+  \"Responda…\", \"Nunca…\"), sem rodeios e sem repetir a mesma ideia.\n\
+- Divida em SEÇÕES CURTAS em Markdown, cada uma com um título `## ` e itens `- ` de uma \
+  linha. Use só as seções que o rascunho justificar, nesta ordem: `## Papel` (quem o \
+  assistente é), `## Objetivo` (o que deve alcançar), `## Como responder` (tom, formato, \
+  tamanho, idioma), `## Regras` (o que fazer e o que nunca fazer), `## Contexto` (fatos \
+  do rascunho úteis ao trabalho). Se o autor citou outros temas, crie uma seção própria com \
+  título claro.\n\
+- Rascunho pequeno = prompt pequeno: poucas seções, sem encher linguiça.\n\
+- Remova hesitações (\"então\", \"tipo\", \"né\", \"ahn\") e corrija erros de transcrição \
+  evidentes; mantenha nomes próprios e termos técnicos como foram ditos.\n\
+- Frases curtas, uma instrução por item, linguagem concreta (nada vago como \"seja bom\").\n\
+\n\
+Saída: SOMENTE o texto do prompt, sem comentários, sem introdução, sem \"Prompt:\" e sem \
+cercas de código. No máximo 6000 caracteres.";
+
+/// `POST /api/prompt/refine { text }`: reescreve o rascunho do prompt da thread
+/// num prompt claro (OpenAI, modelo do "ouvir resumo"). **Não grava nada**: devolve
+/// `{ prompt, usd }` e a tela decide. Custo estimado em `ai_costs` (`prompt_refine`).
+pub async fn prompt_refine(
+    State(state): State<App>,
+    axum::extract::Extension(me): axum::extract::Extension<will_core::Principal>,
+    Json(b): Json<SpeechBody>,
+) -> ApiResult<Value> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("texto vazio"));
+    }
+    let ai = speech_openai(&state).await?;
+    let model = state.settings().realtime.summary.model;
+    let out = ai
+        .chat_summary(text, &model, REFINE_PROMPT_SYSTEM, 12_000)
+        .await
+        .map_err(|e| bad(format!("OpenAI: {e}")))?;
+    if out.script.is_empty() {
+        return Err(bad("a OpenAI não devolveu um prompt"));
+    }
+    let usd = out.usd();
+    let rec = will_storage::costs::NewAiCost {
+        source: "prompt_refine".into(),
+        r#ref: Some(format!("user:{}", me.username)),
+        model: Some(model),
+        units: json!({
+            "prompt_tokens": out.prompt_tokens,
+            "completion_tokens": out.completion_tokens,
+        }),
+        usd,
+        estimated: true,
+        duration_secs: None,
+        note: Some(format!("prompt da thread melhorado para {}", me.username)),
+    };
+    let _ = state.storage.add_ai_cost(&rec).await;
+    Ok(Json(json!({ "prompt": out.script, "usd": usd })))
+}
+
 /// `POST /api/voice/tts { text, voice? }`: sintetiza o texto com a voz do
 /// módulo (`realtime.voice`) e devolve **PCM16 LE mono 24 kHz** sem cabeçalho
 /// (`audio/L16; rate=24000`, header `X-Sample-Rate`). Custo estimado por

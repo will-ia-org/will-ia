@@ -312,6 +312,21 @@ fn merge_dictation(draft: &str, text: &str) -> String {
     out
 }
 
+/// Ferramentas do editor do prompt da thread: ditado para dentro do texto e
+/// "Melhorar" (rascunho → prompt claro). Só mexem no texto em edição na tela;
+/// quem grava é o botão Salvar.
+#[derive(Default)]
+struct PromptTools {
+    /// Microfone aberto (gravando).
+    rec: Option<crate::voice::Recorder>,
+    /// Transcrição do áudio em voo → texto que entra no fim do prompt.
+    transcribing: Option<Task<Value>>,
+    /// Pedido de "Melhorar" em voo → prompt reescrito que substitui o texto.
+    refining: Option<Task<Value>>,
+    /// Texto de antes do último "Melhorar" (botão Desfazer).
+    undo: Option<String>,
+}
+
 /// O que o usuário pediu num eco com erro.
 enum EchoAction {
     Resend(u64),
@@ -349,6 +364,8 @@ pub struct ThreadsPage {
     confirm_reset: Option<ThreadId>,
     /// Editor do prompt da thread aberto: thread e texto em edição.
     prompt_edit: Option<(ThreadId, String)>,
+    /// Microfone e "Melhorar" do editor do prompt (nada disso grava no servidor).
+    prompt_tools: PromptTools,
     show_archived: bool,
     focus_input: bool,
     /// Ditado (botão "Falar", um clique abre e outro envia): gravador ativo e transcrição em voo.
@@ -1860,14 +1877,74 @@ impl ThreadsPage {
     }
 
     /// Editor do prompt da thread (botão do cabeçalho).
-    fn prompt_modal(&mut self, ctx: &egui::Context, cx: &Cx) {
+    fn prompt_modal(&mut self, ctx: &egui::Context, cx: &mut Cx) {
         let Some((id, buf)) = &mut self.prompt_edit else {
+            // modal fechado: solta o microfone e qualquer pedido em voo
+            if self.prompt_tools.rec.is_some()
+                || self.prompt_tools.transcribing.is_some()
+                || self.prompt_tools.refining.is_some()
+                || self.prompt_tools.undo.is_some()
+            {
+                self.prompt_tools = PromptTools::default();
+            }
             return;
         };
         let id = *id;
         let max = will_core::thread::THREAD_PROMPT_MAX_CHARS;
         let mut save = false;
         let mut cancel = false;
+        let tools = &mut self.prompt_tools;
+
+        // Resultados que chegaram: transcrição entra no fim do texto; o prompt
+        // melhorado substitui o texto (o anterior fica no Desfazer).
+        if let Some(t) = &tools.transcribing {
+            if let Some(r) = t.take() {
+                tools.transcribing = None;
+                match r {
+                    Ok(v) => {
+                        let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").trim();
+                        if text.is_empty() {
+                            cx.toasts.info(tr("Não entendi nada no áudio."));
+                        } else {
+                            *buf = merge_dictation(buf, text);
+                        }
+                    }
+                    Err(e) => cx.toasts.error(trf("Transcrição falhou: {}", &[&e])),
+                }
+            }
+        }
+        if let Some(t) = &tools.refining {
+            if let Some(r) = t.take() {
+                tools.refining = None;
+                match r {
+                    Ok(v) => {
+                        let text = v.get("prompt").and_then(|t| t.as_str()).unwrap_or("").trim();
+                        if text.is_empty() {
+                            cx.toasts.info(tr("A IA não devolveu um prompt."));
+                        } else {
+                            tools.undo = Some(std::mem::replace(buf, text.to_string()));
+                        }
+                    }
+                    Err(e) => cx.toasts.error(trf("Não consegui melhorar o prompt: {}", &[&e])),
+                }
+            }
+        }
+        if let Some(e) = tools.rec.as_ref().and_then(|r| r.runtime_error()) {
+            cx.toasts.error(trf("Microfone: {}", &[&e]));
+            tools.rec = None;
+        }
+        let voice_ready = matches!(
+            cx.snap.modules.get(&will_core::Module::Realtime),
+            Some(will_core::ModuleStatus::Running)
+        );
+        let dictating_elsewhere = self.dictation.is_some();
+        let busy = tools.transcribing.is_some() || tools.refining.is_some();
+        if tools.rec.is_some() || busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let mut mic_click = false;
+        let mut refine_click = false;
+        let mut undo_click = false;
         let m = egui::Modal::new(egui::Id::unique("thread-prompt")).show(ctx, |ui| {
             let pal = ui::palette(ui.visuals().dark_mode);
             ui.set_width(600.0);
@@ -1881,6 +1958,93 @@ impl ThreadsPage {
                 .color(pal.text_weak),
             );
             ui.add_space(8.0);
+            // microfone · melhorar · desfazer (nada aqui grava no servidor)
+            ui.horizontal(|ui| {
+                let recording = tools.rec.is_some();
+                let can_mic = voice_ready
+                    && !dictating_elsewhere
+                    && tools.transcribing.is_none()
+                    && tools.refining.is_none();
+                let (ic, label, tip) = if recording {
+                    (
+                        crate::icons::STOP,
+                        tr("Parar"),
+                        tr("Para a gravação e transcreve para dentro do texto"),
+                    )
+                } else {
+                    (
+                        crate::icons::MIC,
+                        tr("Falar"),
+                        if !voice_ready {
+                            tr("Precisa do módulo Voz ligado (chave da OpenAI)")
+                        } else if dictating_elsewhere {
+                            tr("O ditado da thread está aberto: feche-o antes")
+                        } else {
+                            tr("Fale o prompt: a transcrição entra no fim do texto")
+                        },
+                    )
+                };
+                let mic = egui::Button::new(ui::icon_text(ui, ic, label, None)).fill(if recording {
+                    Tone::Danger.color(ui.visuals().dark_mode).linear_multiply(0.35)
+                } else {
+                    ui.visuals().widgets.inactive.weak_bg_fill
+                });
+                if ui.add_enabled(can_mic || recording, mic).on_hover_text(tip).clicked() {
+                    mic_click = true;
+                }
+                let can_refine = voice_ready
+                    && !recording
+                    && !busy
+                    && !buf.trim().is_empty();
+                let refine = egui::Button::new(ui::icon_text(
+                    ui,
+                    crate::icons::AUTO_AWESOME,
+                    tr("Melhorar"),
+                    None,
+                ));
+                if ui
+                    .add_enabled(can_refine, refine)
+                    .on_hover_text(tr(
+                        "A IA lê o texto e escreve um prompt claro no lugar dele. Não salva: você confere e decide.",
+                    ))
+                    .clicked()
+                {
+                    refine_click = true;
+                }
+                if tools.undo.is_some() {
+                    let undo = egui::Button::new(ui::icon_text(
+                        ui,
+                        crate::icons::UNDO,
+                        tr("Desfazer"),
+                        None,
+                    ));
+                    if ui
+                        .add_enabled(!recording && !busy, undo)
+                        .on_hover_text(tr("Volta ao texto de antes do Melhorar"))
+                        .clicked()
+                    {
+                        undo_click = true;
+                    }
+                }
+                let status = if recording {
+                    Some((tr("Gravando… clique em Parar quando terminar"), true))
+                } else if tools.transcribing.is_some() {
+                    Some((tr("Transcrevendo…"), false))
+                } else if tools.refining.is_some() {
+                    Some((tr("Escrevendo o prompt…"), false))
+                } else {
+                    None
+                };
+                if let Some((txt, hot)) = status {
+                    let color = if hot {
+                        Tone::Danger.color(ui.visuals().dark_mode)
+                    } else {
+                        pal.text_weak
+                    };
+                    ui.label(egui::RichText::new(txt).size(12.0).color(color));
+                }
+            });
+            ui.add_space(6.0);
             egui::ScrollArea::vertical()
                 .max_height(320.0)
                 .auto_shrink([false, true])
@@ -1923,7 +2087,45 @@ impl ThreadsPage {
                 }
             });
         });
+        // ações dos botões (fora do closure, que segura o texto emprestado)
+        if undo_click {
+            if let (Some(prev), Some((_, b))) =
+                (self.prompt_tools.undo.take(), self.prompt_edit.as_mut())
+            {
+                *b = prev;
+            }
+        }
+        if mic_click {
+            if let Some(rec) = self.prompt_tools.rec.take() {
+                match rec.stop() {
+                    Some(wav) => {
+                        self.prompt_tools.transcribing = Some(
+                            cx.svc
+                                .call(move |c| async move { c.transcribe(wav, Some("pt")).await }),
+                        );
+                    }
+                    None => cx.toasts.info(tr("Gravação muito curta.")),
+                }
+            } else {
+                let dev = cx.snap.settings.realtime.input_device.clone();
+                let rec = crate::voice::Recorder::start(dev.as_deref());
+                match &rec.error {
+                    Some(e) => cx.toasts.error(e.clone()),
+                    None => self.prompt_tools.rec = Some(rec),
+                }
+            }
+        }
+        if refine_click {
+            if let Some((_, b)) = &self.prompt_edit {
+                let text = b.trim().to_string();
+                self.prompt_tools.refining = Some(
+                    cx.svc
+                        .call(move |c| async move { c.refine_prompt(&text).await }),
+                );
+            }
+        }
         if save {
+            self.prompt_tools = PromptTools::default();
             if let Some((_, text)) = self.prompt_edit.take() {
                 let sid = id.to_string();
                 self.action_task = Some((
@@ -1934,6 +2136,7 @@ impl ThreadsPage {
             }
         } else if cancel || m.should_close() {
             self.prompt_edit = None;
+            self.prompt_tools = PromptTools::default();
         }
     }
 

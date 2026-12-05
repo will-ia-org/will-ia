@@ -350,6 +350,7 @@ pub fn router(state: App) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/voice/summary", post(integrations::voice_summary))
+        .route("/prompt/refine", post(integrations::prompt_refine))
         .route("/voice/tts", post(integrations::voice_tts))
         .route("/voice/read", post(integrations::voice_read))
         .route("/voice/audio", get(ws::voice_ws))
