@@ -312,6 +312,44 @@ fn merge_dictation(draft: &str, text: &str) -> String {
     out
 }
 
+/// Estado do "seguir o fim" de uma conversa (ver `ThreadsPage::follow`).
+#[derive(Clone, Copy)]
+struct FollowState {
+    on: bool,
+    /// Rolagem e altura do conteúdo no quadro anterior.
+    offset: f32,
+    content: f32,
+}
+
+impl Default for FollowState {
+    fn default() -> Self {
+        Self {
+            on: true,
+            offset: 0.0,
+            content: 0.0,
+        }
+    }
+}
+
+/// Distância (px) do fim em que ainda se considera "no fim".
+const FOLLOW_SLACK: f32 = 24.0;
+
+/// Próximo estado do "seguir": religa no fim; desliga se a rolagem SUBIU sem o
+/// conteúdo ter encolhido (encolher faz o egui prender a rolagem e não é o
+/// usuário). `user_up` = roda/arrasto para cima neste quadro.
+fn next_follow(prev: FollowState, offset: f32, content: f32, hidden_below: f32, user_up: bool) -> FollowState {
+    let at_end = hidden_below <= FOLLOW_SLACK;
+    let scrolled_up = offset + 0.5 < prev.offset && content + 0.5 >= prev.content;
+    let on = if at_end && !user_up {
+        true
+    } else if user_up || scrolled_up {
+        false
+    } else {
+        prev.on
+    };
+    FollowState { on, offset, content }
+}
+
 /// Ferramentas do editor do prompt da thread: ditado para dentro do texto e
 /// "Melhorar" (rascunho → prompt claro). Só mexem no texto em edição na tela;
 /// quem grava é o botão Salvar.
@@ -357,6 +395,10 @@ pub struct ThreadsPage {
     next_echo: u64,
     /// Forçar a rolagem até o fim no próximo quadro (acabou de enviar).
     scroll_bottom: bool,
+    /// Modo "seguir" por thread: ligado (padrão), a conversa acompanha o fim a
+    /// cada mudança de altura (resposta nova, caixa de eventos sumindo). Desliga
+    /// quando o usuário rola para cima; religa ao voltar ao fim ou no botão.
+    follow: HashMap<ThreadId, FollowState>,
     action_task: Option<(&'static str, Task<Value>)>,
     create_task: Option<Task<Value>>,
     rename_buf: Option<String>,
@@ -2362,11 +2404,30 @@ impl ThreadsPage {
             remote: &mut self.remote,
             local: cx.snap.server_is_local,
         };
+        let fs = self.follow.get(&t.id).copied().unwrap_or_default();
+        if scroll_bottom {
+            self.follow.entry(t.id).or_default().on = true;
+        }
+        let follow_on = fs.on || scroll_bottom;
+        // Roda/arrasto do usuário sobre a conversa: nesse quadro não forçamos o
+        // fim (senão ele nunca conseguiria subir) e o modo seguir desliga.
+        let chat_region = ui.available_rect_before_wrap();
+        let (user_up, dragging) = ui.ctx().input(|i| {
+            let over = i
+                .pointer
+                .hover_pos()
+                .is_some_and(|p| chat_region.contains(p));
+            (
+                over && i.smooth_scroll_delta.y > 0.0,
+                over && i.pointer.primary_down(),
+            )
+        });
+        let force_end = follow_on && !user_up && !dragging;
         let chat = egui::ScrollArea::vertical()
             .id_salt(("chat", t.id))
             .auto_shrink([false, false])
             .max_height(hist_h)
-            .stick_to_bottom(true)
+            .stick_to_bottom(follow_on)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add_space(6.0);
@@ -2504,7 +2565,7 @@ impl ThreadsPage {
                     });
                 }
                 ui.add_space(8.0);
-                if scroll_bottom {
+                if force_end {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
@@ -2512,6 +2573,22 @@ impl ThreadsPage {
         // que pula de volta para a última mensagem.
         let hidden_below =
             chat.content_size.y - chat.inner_rect.height() - chat.state.clamped_offset().y;
+        let prev = self.follow.get(&t.id).copied().unwrap_or_default();
+        let prev = FollowState { on: prev.on || scroll_bottom, ..prev };
+        self.follow.insert(
+            t.id,
+            next_follow(
+                prev,
+                chat.state.clamped_offset().y,
+                chat.content_size.y,
+                hidden_below,
+                user_up,
+            ),
+        );
+        if self.follow.get(&t.id).is_some_and(|f| f.on) && hidden_below > FOLLOW_SLACK {
+            // seguindo e ainda não no fim (altura mudou agora): mais um quadro
+            ui.ctx().request_repaint();
+        }
         if hidden_below > 80.0 {
             let center = chat.inner_rect.right_bottom() - egui::vec2(34.0, 30.0);
             let area = egui::Area::new(egui::Id::unique(("chat-jump", t.id)))
@@ -4254,6 +4331,25 @@ fn _assert_types(_: TurnResult) {}
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn follow_mode_behaves_like_a_chat() {
+        let st = |on, offset, content| FollowState { on, offset, content };
+        // no fim: segue
+        assert!(next_follow(st(true, 900.0, 1000.0), 900.0, 1000.0, 0.0, false).on);
+        // resposta nova cresce o conteúdo (hidden_below grande) sem o usuário mexer: segue
+        assert!(next_follow(st(true, 900.0, 1000.0), 900.0, 1400.0, 500.0, false).on);
+        // caixa de eventos some e o conteúdo ENCOLHE: offset cai, mas não é o usuário
+        assert!(next_follow(st(true, 900.0, 1000.0), 700.0, 800.0, 0.0, false).on);
+        // usuário sobe com a roda: desliga
+        assert!(!next_follow(st(true, 900.0, 1000.0), 900.0, 1000.0, 0.0, true).on);
+        // arrastou a barra para cima (offset caiu, conteúdo igual): desliga
+        assert!(!next_follow(st(true, 900.0, 1000.0), 500.0, 1000.0, 400.0, false).on);
+        // lendo mensagem antiga e chega resposta nova: continua desligado
+        assert!(!next_follow(st(false, 500.0, 1000.0), 500.0, 1400.0, 900.0, false).on);
+        // voltou ao fim (roda, arrasto ou botão): religa
+        assert!(next_follow(st(false, 500.0, 1000.0), 900.0, 1000.0, 0.0, false).on);
+    }
     use super::*;
 
     fn echo(id: u64, text: &str) -> Echo {
