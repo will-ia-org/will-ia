@@ -217,6 +217,11 @@ pub fn router(state: App) -> Router {
         )
         .route("/threads/{id}/turns", get(threads::turns))
         .route("/threads/{id}/messages", post(threads::send))
+        .route("/threads/{id}/questionnaires", get(threads::questionnaires))
+        .route(
+            "/questionnaires/{id}/answer",
+            post(threads::answer_questionnaire),
+        )
         .route("/threads/{id}/restart", post(threads::restart))
         .route("/threads/{id}/reset", post(threads::reset))
         .route("/threads/{id}/prompt", put(threads::set_prompt))

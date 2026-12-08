@@ -295,6 +295,26 @@ impl ThreadHost for Host {
             .await
     }
 
+    async fn create_questionnaire(
+        &self,
+        thread: ThreadId,
+        spec: &will_core::questionnaire::QuestionnaireSpec,
+    ) -> Result<String, String> {
+        self.state
+            .storage
+            .get_thread(thread)
+            .await
+            .map_err(|_| "thread não encontrada".to_string())?;
+        let id = self
+            .state
+            .storage
+            .insert_questionnaire(thread, spec)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.state.bus.emit(Event::QuestionnaireChanged { thread_id: thread });
+        Ok(id)
+    }
+
     async fn send_message_from(
         &self,
         thread: ThreadId,

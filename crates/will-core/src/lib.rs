@@ -13,6 +13,7 @@ pub mod ids;
 pub mod module;
 pub mod paths;
 pub mod process;
+pub mod questionnaire;
 pub mod schedule;
 pub mod settings;
 pub mod speech;
@@ -142,6 +143,11 @@ pub enum Event {
     /// Tarefas mudaram (criada/editada/removida/concluída, ou o laço notou que
     /// uma entrou em andamento/atraso); a UI recarrega o Gantt.
     TasksChanged,
+    /// Questionário do agente (`ask_user`) criado ou respondido nesta thread;
+    /// a UI recarrega os blocos da conversa.
+    QuestionnaireChanged {
+        thread_id: ThreadId,
+    },
     /// Mensagem do WhatsApp indexada (entrada das triggers; `text` pode ser
     /// vazio em mídia). Vai no WS de eventos como os demais.
     WhatsAppMessage {

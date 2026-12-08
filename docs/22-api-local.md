@@ -75,6 +75,8 @@ Códigos: **401** `token de sessão ausente` / `token de sessão inválido` (tam
 | GET | `/api/threads/{id}/turns?limit` | turnos (`author` = quem enviou pela API, `null` para outros canais; `prompt` cru, `prompt_display` sem notas de anexo, `attachments[]` = `{name, mime, path, size}`, `merged_into` em turnos absorvidos) |
 | GET | `/api/turns/{id}/events` | eventos do turno |
 | POST | `/api/threads/{id}/messages` | `{ text, attachments?: [caminho no servidor] }` → `{ turn_id, mid_turn }` (imediato). Cada anexo é copiado para `<kb>/inbox/ui/<data-hora>-<nome>` (já no inbox, como os vindos de `POST /api/uploads`, entra sem nova cópia) e vai ao prompt como nota de anexo; `text` pode ser vazio se houver anexos |
+| GET | `/api/threads/{id}/questionnaires` | Questionários do agente (`ask_user`) da thread, do mais antigo ao mais novo: `{ id, thread_id, created_at, spec, answered_at, answers, answered_by }` |
+| POST | `/api/questionnaires/{id}/answer` | `{ answers: [{ selected: [índices], other? }] }` (uma por pergunta; única = uma opção OU outro): grava (409 se já respondido), envia o resumo Markdown à thread como mensagem do usuário e emite `QuestionnaireChanged`; se o envio falhar, reabre |
 | POST | `/api/threads/{id}/restart` | mantém sessão |
 | POST | `/api/threads/{id}/reset` | esquece sessão |
 | PUT | `/api/threads/{id}/prompt` | `{prompt}`: prompt próprio da thread, somado ao geral (vazio remove; máx. 8000 caracteres) |

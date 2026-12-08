@@ -36,7 +36,7 @@ Cada módulo contribui com um `ToolProvider`:
 | will-google (gmail) | `gmail_*` | [20](20-gmail.md) |
 | will-google (drive) | `drive_*` | [28](28-google-drive.md) |
 | will-scheduler | `schedule_*` (família `scheduler`) | [24](24-scheduler.md) |
-| will-core | `notify_user`, `list_threads`, `create_thread`, `send_to_thread`, `kb_info` | este doc |
+| will-core | `notify_user`, `list_threads`, `create_thread`, `send_to_thread`, `ask_user`, `kb_info` | este doc |
 
 ## Políticas de aprovação
 
@@ -130,6 +130,10 @@ Mensagem de **voz** (balão com onda sonora, `sendVoice`): `text` → fala sinte
 ### `notify_user` (Should)
 
 `{ title, body }` → notificação nativa no desktop. Útil para threads em background avisarem "terminei".
+
+### `ask_user` (questionário na conversa)
+
+Publica na conversa da thread que chama (`ToolContext.thread_id`; `thread_id` opcional) um **bloco de perguntas** de escolha única (`single`) ou múltipla (`multiple`), até 8 perguntas × 8 opções. **Dica obrigatória** (≥ 12 caracteres) na pergunta (`hint`) e em cada opção (`options[].hint`); `section` opcional agrupa perguntas seguidas sob um título; `title` opcional. Toda pergunta ganha "Outro (escrever)" na tela — o agente não o lista. Política Auto. **Não bloqueia:** devolve `{ questionnaire_id, questions, next }` e o agente encerra o turno; ao clicar **Responder** no app, o servidor grava a resposta (uma vez só) e envia à thread, como mensagem do usuário, um Markdown no modelo do Kanban (`## título`, `**Enviado em:**` no fuso de `tasks.timezone`, `---`, `### seção`, pergunta em negrito, opções em lista, `*Detalhes adicionais:*` para o "Outro"). Tabela `questionnaires` (migration 0021), evento `QuestionnaireChanged`, API em `docs/22`. 🔴 **Só aparece no app/web** — Telegram e WhatsApp ficam de fora (a descrição da ferramenta manda o agente perguntar em texto nesses canais).
 
 ### `list_threads` / `create_thread` / `send_to_thread` (Could)
 

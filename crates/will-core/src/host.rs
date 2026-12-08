@@ -67,6 +67,16 @@ pub trait ThreadHost: Send + Sync {
     ) -> Result<ThreadSummary, String> {
         Err("não suportado".into())
     }
+    /// Grava um questionário do agente na thread (aparece como bloco na
+    /// conversa) e devolve o id. Não bloqueia: a resposta do usuário volta
+    /// como mensagem normal da thread.
+    async fn create_questionnaire(
+        &self,
+        _thread: ThreadId,
+        _spec: &crate::questionnaire::QuestionnaireSpec,
+    ) -> Result<String, String> {
+        Err("não suportado".into())
+    }
     fn subscribe(&self) -> broadcast::Receiver<Event>;
     fn claude_tokens(&self) -> Vec<ClaudeTokenInfo>;
     /// Testa e ativa o token; retorna quantas threads vivas foram derrubadas.

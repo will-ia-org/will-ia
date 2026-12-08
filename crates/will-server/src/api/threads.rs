@@ -347,3 +347,73 @@ pub async fn delete_one(
         .map_err(super::internal)?;
     Ok(Json(json!({ "ok": true })))
 }
+
+/// `GET /api/threads/{id}/questionnaires`: questionários do agente na thread
+/// (do mais antigo ao mais novo), com a resposta quando já respondidos.
+pub async fn questionnaires(State(state): State<App>, Path(id): Path<String>) -> ApiResult<Value> {
+    let list = state.storage.list_questionnaires(tid(&id)?).await?;
+    Ok(Json(json!(list)))
+}
+
+#[derive(serde::Deserialize)]
+pub struct AnswerBody {
+    pub answers: Vec<will_core::questionnaire::Answer>,
+}
+
+/// `POST /api/questionnaires/{id}/answer { answers }`: confere as respostas,
+/// marca o questionário como respondido (uma vez só: 409 se já foi) e envia o
+/// resumo à thread como mensagem do usuário.
+pub async fn answer_questionnaire(
+    State(state): State<App>,
+    axum::extract::Extension(me): axum::extract::Extension<will_core::Principal>,
+    Path(id): Path<String>,
+    Json(body): Json<AnswerBody>,
+) -> ApiResult<Value> {
+    let q = state
+        .storage
+        .get_questionnaire(&id)
+        .await
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "questionário não encontrado".into()))?;
+    if q.answered_at.is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "já respondido".into()));
+    }
+    let answers = will_core::questionnaire::check_answers(&q.spec, &body.answers).map_err(bad)?;
+    let author = me.author();
+    let fresh = state
+        .storage
+        .answer_questionnaire(&id, &answers, &author)
+        .await?;
+    if !fresh {
+        return Err(ApiError(StatusCode::CONFLICT, "já respondido".into()));
+    }
+    let tz: chrono_tz::Tz = state
+        .settings()
+        .tasks
+        .timezone
+        .trim()
+        .parse()
+        .unwrap_or(chrono_tz::America::Sao_Paulo);
+    let sent_at = chrono::Utc::now()
+        .with_timezone(&tz)
+        .format("%d/%m/%Y %H:%M:%S")
+        .to_string();
+    let text = will_core::questionnaire::answers_message(&q.spec, &answers, &sent_at);
+    let sent = state
+        .host()
+        .send_message_from(q.thread_id, &text, &[], Some(&author))
+        .await;
+    state
+        .bus
+        .emit(will_core::Event::QuestionnaireChanged { thread_id: q.thread_id });
+    match sent {
+        Ok(turn) => Ok(Json(json!({ "turn_id": turn }))),
+        Err(e) => {
+            // não saiu: reabre para o usuário tentar de novo
+            let _ = state.storage.reopen_questionnaire(&id).await;
+            state
+                .bus
+                .emit(will_core::Event::QuestionnaireChanged { thread_id: q.thread_id });
+            Err(bad(e))
+        }
+    }
+}

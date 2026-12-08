@@ -377,6 +377,12 @@ pub struct ThreadsPage {
     threads: Vec<ThreadSummary>,
     selected: Option<ThreadId>,
     turns: Loader<Value>,
+    /// Questionários do agente (`ask_user`) da thread aberta; recarregam junto com os turnos.
+    quests: Loader<Value>,
+    /// Marcações em andamento por questionário (id → rascunho).
+    quest_drafts: HashMap<String, super::questionnaire::QuestDraft>,
+    /// Envio de respostas em voo (id do questionário, tarefa).
+    quest_task: Option<(String, Task<Value>)>,
     turns_for: Option<ThreadId>,
     live: HashMap<ThreadId, LiveTurn>,
     notes: HashMap<ThreadId, Vec<String>>,
@@ -988,10 +994,15 @@ impl ThreadsPage {
     fn reload_turns(&mut self, cx: &Cx, id: ThreadId) {
         self.turns_for = Some(id);
         let sid = id.to_string();
-        self.turns.start(cx.svc.call(move |c| async move {
-            c.get_q(&format!("threads/{sid}/turns"), &[("limit", "200".into())])
-                .await
+        self.turns.start(cx.svc.call({
+            let sid = sid.clone();
+            move |c| async move {
+                c.get_q(&format!("threads/{sid}/turns"), &[("limit", "200".into())])
+                    .await
+            }
         }));
+        self.quests
+            .start(cx.svc.call(move |c| async move { c.questionnaires(&sid).await }));
     }
 
     /// Seleciona uma thread (usado pela captura de diagnóstico).
@@ -1017,6 +1028,11 @@ impl ThreadsPage {
                 self.threads.retain(|t| t.id != *thread_id);
                 if self.selected == Some(*thread_id) {
                     self.selected = None;
+                }
+            }
+            Event::QuestionnaireChanged { thread_id } => {
+                if self.selected == Some(*thread_id) {
+                    self.turns.loaded_at = None;
                 }
             }
             Event::TurnStarted { thread_id, turn_id } => {
@@ -1301,6 +1317,21 @@ impl ThreadsPage {
             if self.turns_for != Some(id) || (self.turns.loaded_at.is_none() && !self.turns.busy())
             {
                 self.reload_turns(cx, id);
+            }
+        }
+        self.quests.poll();
+        if let Some((qid, t)) = &self.quest_task {
+            if let Some(r) = t.take() {
+                let qid = qid.clone();
+                self.quest_task = None;
+                match r {
+                    Ok(_) => {
+                        self.quest_drafts.remove(&qid);
+                        self.scroll_bottom = true;
+                    }
+                    Err(e) => cx.toasts.error(trf("Não consegui enviar as respostas: {}", &[&e])),
+                }
+                self.turns.loaded_at = None;
             }
         }
         if self.turns.poll() {
@@ -2355,6 +2386,22 @@ impl ThreadsPage {
             .cloned()
             .unwrap_or_default();
         let notes = self.notes.get(&t.id).cloned().unwrap_or_default();
+        // Questionários do agente desta thread (ordem cronológica) e respostas a enviar.
+        let quests: Vec<Value> = self
+            .quests
+            .data
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter(|q| ui::s(q, "thread_id") == t.id.to_string())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let quest_busy = self.quest_task.is_some();
+        let mut quest_submit: Option<(String, Value)> = None;
+        let mut quest_i = 0usize;
         let echoes: Vec<Echo> = self.echoes.get(&t.id).cloned().unwrap_or_default();
         let mut echo_actions: Vec<EchoAction> = Vec::new();
         let scroll_bottom = std::mem::take(&mut self.scroll_bottom);
@@ -2439,6 +2486,20 @@ impl ThreadsPage {
                 }
                 for g in group_turns(&turns) {
                     let turn = g.main;
+                    // questionários criados antes deste turno entram antes dele
+                    while quest_i < quests.len()
+                        && super::questionnaire::before_turn(&quests[quest_i], turn)
+                    {
+                        show_quest(
+                            ui,
+                            pal,
+                            &quests[quest_i],
+                            &mut self.quest_drafts,
+                            quest_busy,
+                            &mut quest_submit,
+                        );
+                        quest_i += 1;
+                    }
                     // Escopo de id por turno: respostas com o mesmo Markdown
                     // (tabelas, blocos de código) não colidem entre si.
                     ui.push_id(ui::s(turn, "id"), |ui| {
@@ -2551,6 +2612,18 @@ impl ThreadsPage {
                         }
                     });
                 }
+                // os que sobraram (criados no turno mais recente) vão no fim
+                while quest_i < quests.len() {
+                    show_quest(
+                        ui,
+                        pal,
+                        &quests[quest_i],
+                        &mut self.quest_drafts,
+                        quest_busy,
+                        &mut quest_submit,
+                    );
+                    quest_i += 1;
+                }
                 for n in &notes {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
@@ -2628,6 +2701,17 @@ impl ThreadsPage {
         }
         for a in echo_actions {
             self.echo_action(t.id, a);
+        }
+        if let Some((qid, answers)) = quest_submit {
+            if self.quest_task.is_none() {
+                let id2 = qid.clone();
+                self.quest_task = Some((
+                    qid,
+                    cx.svc.call(move |c| async move {
+                        c.answer_questionnaire(&id2, answers).await
+                    }),
+                ));
+            }
         }
 
         // "Ouvir": começar (resumo no servidor / leitura em streaming) ou parar
@@ -2976,6 +3060,26 @@ fn md(ui: &mut egui::Ui, cache: &mut egui_commonmark::CommonMarkCache, text: &st
 struct TurnGroup<'a> {
     main: &'a Value,
     extra: Vec<&'a Value>,
+}
+
+/// Desenha um questionário do agente e guarda as respostas se o usuário enviou.
+fn show_quest(
+    ui: &mut egui::Ui,
+    pal: &ui::Palette,
+    q: &Value,
+    drafts: &mut HashMap<String, super::questionnaire::QuestDraft>,
+    busy: bool,
+    submit: &mut Option<(String, Value)>,
+) {
+    let id = ui::s(q, "id");
+    ui.add_space(6.0);
+    let draft = drafts.entry(id.clone()).or_default();
+    ui.push_id(("quest", &id), |ui| {
+        if let Some(a) = super::questionnaire::quest_card(ui, pal, q, draft, busy) {
+            *submit = Some((id.clone(), a));
+        }
+    });
+    ui.add_space(6.0);
 }
 
 /// Agrupa a lista (em ordem cronológica) de turnos da API. Um turno com

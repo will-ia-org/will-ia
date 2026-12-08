@@ -7,6 +7,7 @@ pub mod connect;
 pub mod costs;
 pub mod dashboard;
 pub mod logs;
+pub mod questionnaire;
 pub mod recordings;
 pub mod schedules;
 pub mod settings;

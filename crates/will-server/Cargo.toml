@@ -42,6 +42,7 @@ tracing-appender.workspace = true
 uuid.workspace = true
 mime_guess.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 secrecy.workspace = true
 async-trait.workspace = true
 axum.workspace = true

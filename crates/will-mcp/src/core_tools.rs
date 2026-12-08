@@ -1,4 +1,4 @@
-//! Ferramentas do próprio serviço: notify_user, list_threads, create_thread, send_to_thread, kb_info.
+//! Ferramentas do próprio serviço: notify_user, list_threads, create_thread, send_to_thread, ask_user, kb_info.
 
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -37,6 +37,9 @@ impl ToolProvider for CoreTools {
                 host: self.host.clone(),
             }),
             Arc::new(SendToThread {
+                host: self.host.clone(),
+            }),
+            Arc::new(AskUser {
                 host: self.host.clone(),
             }),
         ];
@@ -230,5 +233,77 @@ impl WillTool for SendToThread {
             })?;
         tracing::info!(from_thread = ?_ctx.thread_id, thread_id = %tid, turn_id = %turn, chars = text.chars().count(), "send_to_thread: mensagem entregue a outra thread");
         Ok(ToolOutput::json(&serde_json::json!({"turn_id": turn})))
+    }
+}
+
+struct AskUser {
+    host: SharedThreadHost,
+}
+#[async_trait]
+impl WillTool for AskUser {
+    fn spec(&self) -> ToolSpec {
+        let option = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "description": "Texto curto da opção."},
+                "hint": {"type": "string", "description": "OBRIGATÓRIA. Explica o que a opção significa e como seria na prática (1-3 frases), para o usuário decidir com contexto."}
+            },
+            "required": ["label", "hint"]
+        });
+        let question = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "section": {"type": "string", "description": "Opcional. Título do grupo: perguntas SEGUIDAS com o mesmo valor ficam agrupadas sob esse título na tela e na resposta (ex.: \"Entrega e recorte\")."},
+                "text": {"type": "string", "description": "A pergunta."},
+                "hint": {"type": "string", "description": "OBRIGATÓRIA. Explica melhor a pergunta: do que se trata, por que você precisa saber e o que muda conforme a resposta (1-3 frases)."},
+                "kind": {"type": "string", "enum": ["single", "multiple"], "description": "single = uma opção; multiple = várias."},
+                "options": {"type": "array", "items": option, "description": "Até 8 alternativas. NÃO inclua \"Outro\": a tela já oferece um campo de texto livre em toda pergunta."}
+            },
+            "required": ["text", "hint", "kind", "options"]
+        });
+        ToolSpec {
+            name: "ask_user".into(),
+            description: "Faz um questionário ao usuário na conversa desta thread (até 8 perguntas de escolha única ou múltipla, cada uma com dica; toda pergunta também aceita \"Outro\" em texto livre). Use quando precisar de decisões do usuário para prosseguir. NÃO espera: a ferramenta devolve na hora; ENCERRE o turno e aguarde — as respostas chegam como a próxima mensagem do usuário. A thread é a que está chamando. ATENÇÃO: o questionário só aparece no APP (ou na página web), NÃO no Telegram nem no WhatsApp: se o usuário estiver conversando por esses canais, NÃO use esta ferramenta — faça as perguntas em texto numerado na própria conversa.".into(),
+            input_schema: schema(serde_json::json!({
+                "title": {"type": "string", "description": "Título curto do questionário (opcional)."},
+                "questions": {"type": "array", "items": question, "description": "1 a 8 perguntas."},
+                "thread_id": {"type": "string", "description": "Opcional: só se a thread não for detectada automaticamente."}
+            }), &["questions"]),
+            requires: vec![Module::Engine],
+            default_policy: ToolPolicy::Auto,
+            family: "core".into(),
+        }
+    }
+    async fn call(
+        &self,
+        ctx: ToolContext,
+        args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let tid = match (ctx.thread_id, arg_opt_str(&args, "thread_id")) {
+            (Some(t), _) => t,
+            (None, Some(id)) => ThreadId::parse(id)
+                .map_err(|_| ToolError::InvalidArgs("thread_id inválido".into()))?,
+            (None, None) => {
+                return Err(ToolError::InvalidArgs(
+                    "não consegui identificar a thread: passe thread_id".into(),
+                ))
+            }
+        };
+        let spec = will_core::questionnaire::parse_spec(&args).map_err(ToolError::InvalidArgs)?;
+        let n = spec.questions.len();
+        let id = self
+            .host
+            .create_questionnaire(tid, &spec)
+            .await
+            .map_err(|e| {
+                tracing::warn!(thread_id = %tid, error = %e, "ask_user falhou");
+                ToolError::Failed(e)
+            })?;
+        tracing::info!(thread_id = %tid, questionnaire_id = %id, questions = n, "ask_user: questionário publicado na thread");
+        Ok(ToolOutput::json(&serde_json::json!({
+            "questionnaire_id": id,
+            "questions": n,
+            "next": "Questionário publicado na conversa. Encerre seu turno agora e aguarde: as respostas chegarão como a próxima mensagem do usuário."
+        })))
     }
 }
