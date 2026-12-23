@@ -1,5 +1,5 @@
 //! Sessão contra um servidor WebSocket mock: session.update (GA → fallback
-//! legacy), handoff ask_brain → function_call_output → injeção do resultado,
+//! legacy), busca/leitura de threads → function_call_output,
 //! áudio de saída, transcrições, áudio de entrada, reconexão e stop.
 
 use bytes::Bytes;
@@ -12,38 +12,49 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use will_core::settings::RealtimeSettings;
-use will_core::{BrainHost, BrainTask, Event, EventBus, ThreadId, TurnId, TurnResult};
+use will_core::{BrainHost, Event, EventBus, ThreadId};
 use will_realtime::{AudioOut, RealtimeDeps, RealtimeManager};
 
 struct FakeBrain {
     bus: EventBus,
     thread: ThreadId,
-    prompts: Mutex<Vec<(String, bool)>>,
-    last_turn: Mutex<Option<TurnId>>,
+    /// Chamadas recebidas, como texto "ferramenta:args".
+    calls: Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
 impl BrainHost for FakeBrain {
-    async fn ask_brain(
+    async fn search_threads(&self, query: &str, limit: usize) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .push(format!("search_threads:{query}:{limit}"));
+        Ok(
+            json!({"found": 1, "threads": [{"thread_id": self.thread.to_string(), "next_step_hint": "search_messages"}]}),
+        )
+    }
+    async fn search_messages(
         &self,
-        prompt: &str,
-        new_thread: bool,
-        _thread: Option<&str>,
-        _title: Option<&str>,
-    ) -> Result<BrainTask, String> {
-        self.prompts.lock().push((prompt.to_string(), new_thread));
-        let turn_id = TurnId::new();
-        *self.last_turn.lock() = Some(turn_id);
-        Ok(BrainTask {
-            thread_id: self.thread,
-            turn_id,
-        })
+        thread: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .push(format!("search_messages:{thread}:{query}:{limit}"));
+        Ok(json!({"found": 0, "messages": []}))
     }
-    async fn brain_threads(&self) -> Result<Vec<will_core::ThreadSummary>, String> {
-        Ok(vec![])
-    }
-    async fn brain_busy(&self) -> bool {
-        self.last_turn.lock().is_some()
+    async fn message_context(
+        &self,
+        thread: &str,
+        message_id: &str,
+        before: usize,
+        after: usize,
+        max_chars: usize,
+    ) -> Result<Value, String> {
+        self.calls.lock().push(format!(
+            "message_context:{thread}:{message_id}:{before}:{after}:{max_chars}"
+        ));
+        Ok(json!({"messages": []}))
     }
     fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.bus.subscribe()
@@ -160,8 +171,7 @@ async fn handoff_flow_against_mock_server() {
     let brain = Arc::new(FakeBrain {
         bus: bus.clone(),
         thread: ThreadId::new(),
-        prompts: Mutex::new(vec![]),
-        last_turn: Mutex::new(None),
+        calls: Mutex::new(vec![]),
     });
     let storage = will_storage::Storage::open_memory().await.unwrap();
     let deps = RealtimeDeps {
@@ -229,75 +239,49 @@ async fn handoff_flow_against_mock_server() {
     expect_type(&mut in_rx, "input_audio_buffer.commit").await;
     expect_type(&mut in_rx, "response.create").await;
 
-    // 4) Function call ask_brain → output "working" + response.create.
+    // 4) As 3 ferramentas de leitura → output do host + response.create.
     out_tx
         .send(json!({"type": "response.created", "response": {}}))
         .unwrap();
-    out_tx
-        .send(json!({
-            "type": "response.function_call_arguments.done",
-            "name": "ask_brain", "call_id": "call_1",
-            "arguments": "{\"prompt\":\"quais são meus compromissos?\",\"new_thread\":true}"
-        }))
-        .unwrap();
-    let fco = expect_type(&mut in_rx, "conversation.item.create").await;
-    assert_eq!(fco["item"]["type"], "function_call_output");
-    assert_eq!(fco["item"]["call_id"], "call_1");
-    let output: Value = serde_json::from_str(fco["item"]["output"].as_str().unwrap()).unwrap();
-    assert_eq!(output["status"], "working");
-    let turn_id = brain.last_turn.lock().expect("ask_brain chamado");
-    assert_eq!(output["task_id"], turn_id.to_string());
+    for (i, (name, args)) in [
+        ("search_threads", "{\"query\":\"vendas\",\"limit\":99}"),
+        (
+            "search_messages",
+            "{\"thread\":\"Vendas\",\"query\":\"deploy erro\"}",
+        ),
+        (
+            "message_context",
+            "{\"thread\":\"Vendas\",\"message_id\":\"ab12\",\"before\":50}",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        out_tx
+            .send(json!({"type": "response.function_call_arguments.done", "name": name, "call_id": format!("call_{i}"), "arguments": args}))
+            .unwrap();
+        let fco = expect_type(&mut in_rx, "conversation.item.create").await;
+        assert_eq!(fco["item"]["type"], "function_call_output");
+        assert_eq!(fco["item"]["call_id"], format!("call_{i}"));
+        expect_type(&mut in_rx, "response.create").await;
+    }
+    // limites aplicados: limit ≤ 15, before ≤ 10, defaults 6/2/1500
     assert_eq!(
-        brain.prompts.lock()[0],
-        ("quais são meus compromissos?".to_string(), true)
+        *brain.calls.lock(),
+        vec![
+            "search_threads:vendas:15".to_string(),
+            "search_messages:Vendas:deploy erro:6".to_string(),
+            "message_context:Vendas:ab12:10:2:1500".to_string(),
+        ]
     );
-    expect_type(&mut in_rx, "response.create").await;
-    wait_event(
-        &mut events,
-        |e| matches!(e, Event::Voice { state, .. } if state == "brain_working"),
-    )
-    .await;
-    assert_eq!(mgr.status()["pending_tasks"].as_array().unwrap().len(), 1);
 
-    // 5) brain_status.
-    out_tx.send(json!({"type": "response.function_call_arguments.done", "name": "brain_status", "call_id": "call_2", "arguments": "{}"})).unwrap();
+    // 5) Ferramenta que não existe mais (ask_brain) → erro, nada é enviado ao cérebro.
+    out_tx.send(json!({"type": "response.function_call_arguments.done", "name": "ask_brain", "call_id": "call_x", "arguments": "{\"prompt\":\"x\"}"})).unwrap();
     let st = expect_type(&mut in_rx, "conversation.item.create").await;
     let output: Value = serde_json::from_str(st["item"]["output"].as_str().unwrap()).unwrap();
-    assert_eq!(output["busy"], true);
+    assert_eq!(output["status"], "error");
     expect_type(&mut in_rx, "response.create").await;
-
-    // 6) Cérebro termina → texto limpo injetado como item do usuário.
-    bus.emit(Event::TurnFinished {
-        thread_id: brain.thread,
-        turn_id,
-        result: TurnResult {
-            text: "Você tem **duas** reuniões:\n```\nignored\n```\n- 10h com a Ana\n- 15h dentista"
-                .into(),
-            is_error: false,
-            cost_usd: None,
-            duration_ms: None,
-            model: None,
-            session_id: None,
-            usage: None,
-            interrupted: false,
-        },
-    });
-    let item = expect_type(&mut in_rx, "conversation.item.create").await;
-    assert_eq!(item["item"]["type"], "message");
-    assert_eq!(item["item"]["role"], "user");
-    let text = item["item"]["content"][0]["text"].as_str().unwrap();
-    assert!(
-        text.starts_with(&format!("[Resultado do cérebro para a tarefa {turn_id}]: ")),
-        "{text}"
-    );
-    assert!(
-        text.contains("Você tem duas reuniões: 10h com a Ana"),
-        "{text}"
-    );
-    assert!(!text.contains("```") && !text.contains("ignored") && !text.contains("**"));
-    assert!(text.ends_with('…'), "deve truncar em 40 chars: {text}");
-    expect_type(&mut in_rx, "response.create").await;
-    assert_eq!(mgr.status()["pending_tasks"].as_array().unwrap().len(), 0);
+    assert_eq!(brain.calls.lock().len(), 3);
 
     // 7) Áudio de saída (nome GA) → AudioOut::Pcm; transcrição → storage.
     let pcm_out = vec![1u8, 2, 3, 4, 5, 6];
@@ -379,122 +363,4 @@ async fn handoff_flow_against_mock_server() {
     assert!(!mgr.is_active());
     assert_eq!(mgr.status()["active"], false);
     assert_eq!(mgr.status()["state"], "stopped");
-
-    // 11) Resultado do cérebro com a sessão fechada → Notification.
-    let (_, turn2) = {
-        let t = brain.ask_brain("x", false, None, None).await.unwrap();
-        (t.thread_id, t.turn_id)
-    };
-    // Pendência registrada manualmente não existe mais; simulamos nova delegação via sessão? Não:
-    // o manager só rastreia tarefas iniciadas pela voz. Verificamos que eventos alheios são ignorados.
-    bus.emit(Event::TurnFinished {
-        thread_id: brain.thread,
-        turn_id: turn2,
-        result: TurnResult {
-            text: "alheio".into(),
-            is_error: false,
-            cost_usd: None,
-            duration_ms: None,
-            model: None,
-            session_id: None,
-            usage: None,
-            interrupted: false,
-        },
-    });
-    let res = tokio::time::timeout(Duration::from_millis(300), async {
-        loop {
-            if let Ok(Event::Notification { .. }) = events.recv().await {
-                return true;
-            }
-        }
-    })
-    .await;
-    assert!(res.is_err(), "turno não rastreado não deve notificar");
-}
-
-#[tokio::test]
-async fn brain_result_after_stop_becomes_notification() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (in_tx, mut in_rx) = mpsc::unbounded_channel::<Inbound>();
-    let (out_tx, out_rx) = mpsc::unbounded_channel::<Value>();
-    tokio::spawn(mock_server(listener, in_tx, out_rx));
-
-    let bus = EventBus::new(256);
-    let brain = Arc::new(FakeBrain {
-        bus: bus.clone(),
-        thread: ThreadId::new(),
-        prompts: Mutex::new(vec![]),
-        last_turn: Mutex::new(None),
-    });
-    let storage = will_storage::Storage::open_memory().await.unwrap();
-    let deps = RealtimeDeps {
-        host: brain.clone(),
-        bus: bus.clone(),
-        storage,
-        owner: None,
-    };
-    let settings = RealtimeSettings {
-        enabled: true,
-        model: "gpt-4o-realtime-preview".into(),
-        activation: "push_to_talk".into(),
-        ..Default::default()
-    };
-    let mgr = RealtimeManager::new(deps, settings, Some(secrecy::SecretString::from("sk-test")));
-    mgr.set_endpoint(format!("ws://127.0.0.1:{port}/v1/realtime"));
-    let mut events = bus.subscribe();
-
-    assert!(mgr.toggle().await.unwrap());
-    // Modelo legado → legacy direto; PTT → turn_detection null.
-    let su = expect_type(&mut in_rx, "session.update").await;
-    assert!(su["session"]["turn_detection"].is_null());
-    assert!(su["session"].get("type").is_none());
-    out_tx
-        .send(json!({"type": "session.updated", "session": {}}))
-        .unwrap();
-
-    // Em PTT, áudio sem tecla pressionada é ignorado.
-    mgr.audio_in(Bytes::from_static(&[0u8; 4800]));
-    mgr.ptt(true);
-    expect_type(&mut in_rx, "input_audio_buffer.clear").await;
-    mgr.audio_in(Bytes::from_static(&[7u8; 4800]));
-    mgr.ptt(false);
-    let app = expect_type(&mut in_rx, "input_audio_buffer.append").await;
-    assert_eq!(
-        will_realtime::audio::decode_base64(app["audio"].as_str().unwrap()).unwrap(),
-        vec![7u8; 4800]
-    );
-    expect_type(&mut in_rx, "input_audio_buffer.commit").await;
-    expect_type(&mut in_rx, "response.create").await;
-
-    // Delegação e depois encerramento antes do resultado.
-    out_tx.send(json!({"type": "response.function_call_arguments.done", "name": "ask_brain", "call_id": "c", "arguments": "{\"prompt\":\"pesquise\"}"})).unwrap();
-    expect_type(&mut in_rx, "conversation.item.create").await;
-    expect_type(&mut in_rx, "response.create").await;
-    let turn_id = brain.last_turn.lock().unwrap();
-    assert!(!mgr.toggle().await.unwrap());
-
-    bus.emit(Event::TurnFinished {
-        thread_id: brain.thread,
-        turn_id,
-        result: TurnResult {
-            text: "Encontrei três artigos.".into(),
-            is_error: false,
-            cost_usd: None,
-            duration_ms: None,
-            model: None,
-            session_id: None,
-            usage: None,
-            interrupted: false,
-        },
-    });
-    let ev = wait_event(&mut events, |e| matches!(e, Event::Notification { .. })).await;
-    match ev {
-        Event::Notification { title, body } => {
-            assert_eq!(title, "O cérebro terminou");
-            assert_eq!(body, "Encontrei três artigos.");
-        }
-        _ => unreachable!(),
-    }
-    assert_eq!(mgr.status()["pending_tasks"].as_array().unwrap().len(), 0);
 }

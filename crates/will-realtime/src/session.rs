@@ -23,7 +23,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 use will_core::settings::RealtimeSettings;
-use will_core::TurnId;
 
 pub(crate) type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WsSink = SplitSink<WsStream, Message>;
@@ -42,8 +41,6 @@ pub(crate) enum Cmd {
     Audio(Bytes),
     Ptt(bool),
     Commit,
-    /// Texto já limpo/prefixado para injetar como item do usuário.
-    BrainText(String),
 }
 
 /// Lado do manager: canal de comandos + cancelamento.
@@ -400,15 +397,6 @@ impl SessionRunner {
                 Ok(())
             }
             Cmd::Ptt(false) | Cmd::Commit => self.flush_audio(conn, sink, true).await,
-            Cmd::BrainText(text) => {
-                tracing::debug!(
-                    session_id = self.id,
-                    chars = text.chars().count(),
-                    "realtime: injetando texto do cérebro"
-                );
-                send_json(sink, &proto::user_text_item(&text)).await?;
-                send_json(sink, &proto::response_create()).await
-            }
         }
     }
 
@@ -561,15 +549,7 @@ impl SessionRunner {
                         "realtime: response.done"
                     ),
                 }
-                let pending = self.mgr.pending_count();
-                if pending > 0 {
-                    self.mgr.set_state(
-                        "brain_working",
-                        Some(format!("{pending} tarefa(s) pendente(s)")),
-                    );
-                } else {
-                    self.mgr.set_state("listening", None);
-                }
+                self.mgr.set_state("listening", None);
             }
             ServerEvent::Error {
                 code,
@@ -620,7 +600,7 @@ impl SessionRunner {
         if !self.session_updated.load(Ordering::SeqCst) {
             // Erro antes do `session.updated`: a configuração foi rejeitada e a sessão
             // seguiu com os padrões do servidor (sem persona, sem ferramentas).
-            let msg = format!("configuração da sessão rejeitada pela OpenAI ({message}). A voz funciona, mas SEM persona e SEM ferramentas (ask_brain, list_threads). Corrija em Configurações › Voz e reinicie a voz.");
+            let msg = format!("configuração da sessão rejeitada pela OpenAI ({message}). A voz funciona, mas SEM persona e SEM ferramentas (search_threads, search_messages, message_context). Corrija em Configurações › Voz e reinicie a voz.");
             tracing::error!(session_id = self.id, code = ?code, param = ?param, error = %message, "realtime: configuração da sessão rejeitada (sem persona/ferramentas)");
             self.mgr.deps.bus.log("error", "realtime", msg.clone());
             self.mgr.deps.bus.emit(will_core::Event::Notification {
@@ -681,65 +661,66 @@ impl SessionRunner {
             args_len = arguments.len(),
             "realtime: chamada de ferramenta"
         );
+        // Visibilidade no app (página "Voz"): início e fim de cada chamada, com tempo.
+        let args_json: Value = serde_json::from_str(arguments)
+            .ok()
+            .map(|v: Value| match v {
+                Value::String(inner) => {
+                    serde_json::from_str(&inner).unwrap_or(Value::String(inner))
+                }
+                other => other,
+            })
+            .unwrap_or(Value::Null);
+        let owner = self.mgr.deps.owner.clone();
+        self.mgr.deps.bus.emit(will_core::Event::VoiceTool {
+            call_id: call_id.to_string(),
+            tool: name.to_string(),
+            args: args_json.clone(),
+            phase: "started".into(),
+            at: chrono::Utc::now(),
+            duration_ms: None,
+            result: None,
+            error: None,
+            user: owner.clone(),
+        });
         let output = match name {
-            "ask_brain" => match proto::parse_ask_brain_args(arguments) {
-                Ok(args) => match self
-                    .mgr
-                    .deps
-                    .host
-                    .ask_brain(
-                        &args.prompt,
-                        args.new_thread,
-                        args.thread.as_deref(),
-                        args.title.as_deref(),
-                    )
-                    .await
-                {
-                    Ok(task) => {
-                        self.mgr.track_pending(task.turn_id, task.thread_id);
-                        self.mgr
-                            .set_state("brain_working", Some(task.turn_id.to_string()));
-                        tracing::Span::current()
-                            .record("thread_id", tracing::field::display(task.thread_id));
-                        tracing::info!(session_id = self.id, turn_id = %task.turn_id, thread_id = %task.thread_id, new_thread = args.new_thread, "realtime: tarefa delegada ao cérebro");
-                        json!({"status": "working", "task_id": task.turn_id.to_string()})
+            "search_threads" | "search_messages" | "message_context" => {
+                match proto::parse_tool_args(arguments) {
+                    Ok(a) => {
+                        let host = &self.mgr.deps.host;
+                        let limit = a.limit.unwrap_or(6).clamp(1, 15);
+                        let res = match name {
+                            "search_threads" => host.search_threads(&a.query, limit).await,
+                            "search_messages" => {
+                                host.search_messages(&a.thread, &a.query, limit).await
+                            }
+                            _ => {
+                                if a.thread.trim().is_empty() || a.message_id.trim().is_empty() {
+                                    Err("informe `thread` e `message_id` (vêm de search_messages)"
+                                        .to_string())
+                                } else {
+                                    host.message_context(
+                                        &a.thread,
+                                        &a.message_id,
+                                        a.before.unwrap_or(4).min(10),
+                                        a.after.unwrap_or(2).min(10),
+                                        a.max_chars.unwrap_or(1500).clamp(200, 6000),
+                                    )
+                                    .await
+                                }
+                            }
+                        };
+                        match res {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::warn!(session_id = self.id, tool = name, error = %e, "realtime: ferramenta de leitura falhou");
+                                json!({"status": "error", "error": e})
+                            }
+                        }
                     }
-                    Err(e) => {
-                        tracing::warn!(session_id = self.id, error = %e, "realtime: ask_brain falhou");
-                        json!({"status": "error", "error": e})
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(session_id = self.id, error = %e, "realtime: argumentos de ask_brain inválidos");
-                    json!({"status": "error", "error": e})
+                    Err(e) => json!({"status": "error", "error": e}),
                 }
-            },
-            "brain_status" => {
-                let busy = self.mgr.deps.host.brain_busy().await;
-                json!({"busy": busy, "pending_tasks": self.mgr.pending_count()})
             }
-            "list_threads" => match self.mgr.deps.host.brain_threads().await {
-                Ok(list) => {
-                    let items: Vec<Value> = list
-                        .iter()
-                        .take(20)
-                        .map(|t| {
-                            json!({
-                                "id": t.id.to_string(),
-                                "title": t.title.clone().unwrap_or_else(|| "(sem título)".into()),
-                                "origin": t.origin.kind().as_str(),
-                                "last_activity": t.last_activity_at.to_rfc3339(),
-                                "working": t.pending > 0,
-                            })
-                        })
-                        .collect();
-                    json!({"threads": items, "count": list.len()})
-                }
-                Err(e) => {
-                    tracing::warn!(session_id = self.id, error = %e, "realtime: list_threads falhou");
-                    json!({"status": "error", "error": e})
-                }
-            },
             other => {
                 tracing::warn!(
                     session_id = self.id,
@@ -749,6 +730,23 @@ impl SessionRunner {
                 json!({"status": "error", "error": format!("ferramenta desconhecida: {other}")})
             }
         };
+        let failed = output.get("status").and_then(Value::as_str) == Some("error");
+        let shown = if output.to_string().len() > 60_000 {
+            json!({"truncated": true, "preview": output.to_string().chars().take(20_000).collect::<String>()})
+        } else {
+            output.clone()
+        };
+        self.mgr.deps.bus.emit(will_core::Event::VoiceTool {
+            call_id: call_id.to_string(),
+            tool: name.to_string(),
+            args: args_json,
+            phase: if failed { "error" } else { "done" }.into(),
+            at: chrono::Utc::now(),
+            duration_ms: Some(fc_started.elapsed().as_millis() as u64),
+            result: (!failed).then_some(shown),
+            error: failed.then(|| output["error"].as_str().unwrap_or("erro").to_string()),
+            user: owner,
+        });
         conn.response_active = true;
         tracing::debug!(
             session_id = self.id,
@@ -794,12 +792,3 @@ async fn send_json(sink: &mut WsSink, value: &Value) -> Result<(), String> {
         .await
         .map_err(|e| format!("falha ao enviar: {e}"))
 }
-
-/// Tarefa delegada ao cérebro aguardando resultado.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingTask {
-    pub thread_id: will_core::ThreadId,
-    pub started_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(crate) type PendingMap = std::collections::HashMap<TurnId, PendingTask>;

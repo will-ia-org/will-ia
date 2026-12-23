@@ -402,18 +402,42 @@ pub async fn answer_questionnaire(
         .host()
         .send_message_from(q.thread_id, &text, &[], Some(&author))
         .await;
-    state
-        .bus
-        .emit(will_core::Event::QuestionnaireChanged { thread_id: q.thread_id });
+    state.bus.emit(will_core::Event::QuestionnaireChanged {
+        thread_id: q.thread_id,
+    });
     match sent {
         Ok(turn) => Ok(Json(json!({ "turn_id": turn }))),
         Err(e) => {
             // não saiu: reabre para o usuário tentar de novo
             let _ = state.storage.reopen_questionnaire(&id).await;
-            state
-                .bus
-                .emit(will_core::Event::QuestionnaireChanged { thread_id: q.thread_id });
+            state.bus.emit(will_core::Event::QuestionnaireChanged {
+                thread_id: q.thread_id,
+            });
             Err(bad(e))
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+pub struct SearchQ {
+    pub q: Option<String>,
+    pub thread: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// Busca inteligente nas mensagens (uma thread ou todas): paleta Cmd/Ctrl+P do app.
+pub async fn search_messages(
+    State(state): State<App>,
+    Query(q): Query<SearchQ>,
+) -> ApiResult<Value> {
+    let out = state
+        .host()
+        .search_messages(
+            q.thread.as_deref().unwrap_or(""),
+            q.q.as_deref().unwrap_or(""),
+            q.limit.unwrap_or(30).clamp(1, 100),
+        )
+        .await
+        .map_err(super::internal)?;
+    Ok(Json(out))
 }

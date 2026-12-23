@@ -15,6 +15,7 @@ pub mod paths;
 pub mod process;
 pub mod questionnaire;
 pub mod schedule;
+pub mod search;
 pub mod settings;
 pub mod speech;
 pub mod task;
@@ -26,7 +27,7 @@ pub mod trust;
 pub use approvals::{ApprovalDecision, ApprovalManager, ApprovalRequest, TrustOffer};
 pub use auth::{Principal, Role};
 pub use bus::EventBus;
-pub use host::{BrainHost, BrainTask, ClaudeTokenInfo, SharedThreadHost, ThreadHost};
+pub use host::{BrainHost, ClaudeTokenInfo, SharedThreadHost, ThreadHost};
 pub use ids::{ApprovalId, MessageId, ScheduleId, TaskId, ThreadId, TriggerId, TurnId};
 pub use module::{Module, ModuleStatus};
 pub use paths::AppPaths;
@@ -118,6 +119,23 @@ pub enum Event {
     Voice {
         state: String,
         detail: Option<String>,
+        #[serde(default)]
+        user: Option<String>,
+    },
+    /// Chamada de ferramenta da voz (busca/leitura de threads): `phase` = `started` (em execução),
+    /// `done` ou `error`. Alimenta a página "Voz" do app em tempo real.
+    VoiceTool {
+        call_id: String,
+        tool: String,
+        args: serde_json::Value,
+        phase: String,
+        at: chrono::DateTime<chrono::Utc>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        result: Option<serde_json::Value>,
+        #[serde(default)]
+        error: Option<String>,
         #[serde(default)]
         user: Option<String>,
     },

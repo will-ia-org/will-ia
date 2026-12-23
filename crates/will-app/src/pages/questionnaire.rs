@@ -57,8 +57,8 @@ fn answers_json(draft: &QuestDraft) -> Value {
                     .filter(|(_, s)| **s)
                     .map(|(i, _)| i)
                     .collect();
-                let other = (p.other_on && !p.other.trim().is_empty())
-                    .then(|| p.other.trim().to_string());
+                let other =
+                    (p.other_on && !p.other.trim().is_empty()).then(|| p.other.trim().to_string());
                 json!({ "selected": selected, "other": other })
             })
             .collect(),
@@ -123,7 +123,11 @@ pub fn quest_card(
                     format!("{head} · {title}")
                 })
                 .font(ui::medium(13.0))
-                .color(if answered { Tone::Success.color(dark) } else { pal.accent }),
+                .color(if answered {
+                    Tone::Success.color(dark)
+                } else {
+                    pal.accent
+                }),
             );
             let answers = arr(q, "answers");
             let mut section = String::new();

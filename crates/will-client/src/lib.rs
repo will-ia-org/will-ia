@@ -489,7 +489,8 @@ impl Client {
     /// Caminhos de anexos são do **servidor** (em loopback, locais).
     /// Questionários do agente (`ask_user`) da thread.
     pub async fn questionnaires(&self, thread_id: &str) -> ApiResult {
-        self.get(&format!("threads/{thread_id}/questionnaires")).await
+        self.get(&format!("threads/{thread_id}/questionnaires"))
+            .await
     }
     /// Responde um questionário: `answers` = `[{ selected: [índices], other }]`,
     /// uma por pergunta. O servidor envia o resumo à thread como mensagem do usuário.

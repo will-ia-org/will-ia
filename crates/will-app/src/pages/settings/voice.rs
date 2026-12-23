@@ -54,7 +54,7 @@ impl VoicePage {
             self.devices = Some(audio::list_devices());
         }
 
-        ui::heading(ui, tr("Voz (OpenAI Realtime)"), Some(tr("Conversa por voz pelo microfone e alto-falante deste computador; tarefas longas vão para o cérebro via ask_brain.")));
+        ui::heading(ui, tr("Voz (OpenAI Realtime)"), Some(tr("Conversa por voz pelo microfone e alto-falante deste computador; a voz só lê e conversa sobre as threads.")));
 
         let tab = ui::tabs(
             ui,

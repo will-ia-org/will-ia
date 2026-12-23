@@ -228,6 +228,10 @@ pub fn semibold(size: f32) -> egui::FontId {
 /// Configura fontes, tamanhos e paleta (escuro e claro). Chamar uma vez na criação.
 pub fn setup(ctx: &egui::Context) {
     install_fonts(ctx);
+    // A conversa que segue o fim precisa de até 3 passes quando o conteúdo cresce
+    // (o egui só aplica a rolagem no fim do passe e corrige com o tamanho antigo):
+    // 4 deixa folga. Só roda mais de um passe quando algo pede (`request_discard`).
+    ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(4).unwrap());
     ctx.all_styles_mut(apply_style);
     ctx.set_visuals_of(egui::Theme::Dark, visuals(true));
     ctx.set_visuals_of(egui::Theme::Light, visuals(false));

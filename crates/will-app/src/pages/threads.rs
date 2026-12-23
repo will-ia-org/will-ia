@@ -9,6 +9,7 @@ use crate::ui::{self, Tone};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use will_core::search as thread_search;
 use will_core::{EngineDelta, Event, ThreadId, ThreadStatus, ThreadSummary, TurnResult};
 
 /// Teto de um anexo enviado para um servidor remoto (`POST /api/uploads`).
@@ -319,6 +320,9 @@ struct FollowState {
     /// Rolagem e altura do conteúdo no quadro anterior.
     offset: f32,
     content: f32,
+    /// Distância (px) entre o fim do conteúdo desenhado e a borda da janela no
+    /// último passe: serve para saber se o passe extra ainda está aproximando.
+    gap: f32,
 }
 
 impl Default for FollowState {
@@ -327,6 +331,7 @@ impl Default for FollowState {
             on: true,
             offset: 0.0,
             content: 0.0,
+            gap: 0.0,
         }
     }
 }
@@ -337,7 +342,13 @@ const FOLLOW_SLACK: f32 = 24.0;
 /// Próximo estado do "seguir": religa no fim; desliga se a rolagem SUBIU sem o
 /// conteúdo ter encolhido (encolher faz o egui prender a rolagem e não é o
 /// usuário). `user_up` = roda/arrasto para cima neste quadro.
-fn next_follow(prev: FollowState, offset: f32, content: f32, hidden_below: f32, user_up: bool) -> FollowState {
+fn next_follow(
+    prev: FollowState,
+    offset: f32,
+    content: f32,
+    hidden_below: f32,
+    user_up: bool,
+) -> FollowState {
     let at_end = hidden_below <= FOLLOW_SLACK;
     let scrolled_up = offset + 0.5 < prev.offset && content + 0.5 >= prev.content;
     let on = if at_end && !user_up {
@@ -347,7 +358,12 @@ fn next_follow(prev: FollowState, offset: f32, content: f32, hidden_below: f32, 
     } else {
         prev.on
     };
-    FollowState { on, offset, content }
+    FollowState {
+        on,
+        offset,
+        content,
+        gap: prev.gap,
+    }
 }
 
 /// Ferramentas do editor do prompt da thread: ditado para dentro do texto e
@@ -414,7 +430,18 @@ pub struct ThreadsPage {
     prompt_edit: Option<(ThreadId, String)>,
     /// Microfone e "Melhorar" do editor do prompt (nada disso grava no servidor).
     prompt_tools: PromptTools,
-    show_archived: bool,
+    /// Texto da busca da lista de threads.
+    list_query: String,
+    /// Barra de busca aberta (botão 🔍) e pedido de foco para o campo na abertura.
+    list_search_open: bool,
+    list_search_focus: bool,
+    /// Busca dentro da thread aberta: aberta?, texto, pedido de foco, índice do achado atual e
+    /// turno para onde rolar (id do turno).
+    msg_search_open: bool,
+    msg_query: String,
+    msg_search_focus: bool,
+    msg_hit: usize,
+    msg_scroll_to: Option<String>,
     focus_input: bool,
     /// Ditado (botão "Falar", um clique abre e outro envia): gravador ativo e transcrição em voo.
     dictation: Option<crate::voice::Recorder>,
@@ -695,15 +722,22 @@ fn wrapped_label(
     max_rows: usize,
     max_width: f32,
 ) -> egui::Response {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_string(),
-        egui::TextFormat {
-            font_id,
-            color,
-            italics,
-            ..Default::default()
-        },
-    );
+    wrapped_label_hl(ui, text, font_id, color, italics, max_rows, max_width, None)
+}
+
+/// Como `wrapped_label`, destacando os chars (índices) de `hits`.
+#[allow(clippy::too_many_arguments)]
+fn wrapped_label_hl(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    color: egui::Color32,
+    italics: bool,
+    max_rows: usize,
+    max_width: f32,
+    hits: Option<&HashSet<usize>>,
+) -> egui::Response {
+    let mut job = highlight_job(text, font_id, color, italics, hits, ui.visuals().dark_mode);
     job.wrap = egui::text::TextWrapping {
         max_width: max_width.max(24.0),
         max_rows,
@@ -717,6 +751,58 @@ fn wrapped_label(
         ui.add(egui::Label::new(job).wrap())
     })
     .inner
+}
+
+/// Texto com os chars de `hits` em destaque (fundo âmbar), agrupando trechos vizinhos.
+fn highlight_job(
+    text: &str,
+    font_id: egui::FontId,
+    color: egui::Color32,
+    italics: bool,
+    hits: Option<&HashSet<usize>>,
+    dark: bool,
+) -> egui::text::LayoutJob {
+    let plain = egui::TextFormat {
+        font_id: font_id.clone(),
+        color,
+        italics,
+        ..Default::default()
+    };
+    let Some(hits) = hits.filter(|h| !h.is_empty()) else {
+        return egui::text::LayoutJob::single_section(text.to_string(), plain);
+    };
+    let hl = egui::TextFormat {
+        font_id,
+        color: if dark {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::BLACK
+        },
+        italics,
+        background: egui::Color32::from_rgba_unmultiplied(
+            255,
+            214,
+            0,
+            if dark { 120 } else { 150 },
+        ),
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut buf = String::new();
+    let mut cur = false;
+    for (i, ch) in text.chars().enumerate() {
+        let on = hits.contains(&i);
+        if on != cur && !buf.is_empty() {
+            job.append(&buf, 0.0, if cur { hl.clone() } else { plain.clone() });
+            buf.clear();
+        }
+        cur = on;
+        buf.push(ch);
+    }
+    if !buf.is_empty() {
+        job.append(&buf, 0.0, if cur { hl } else { plain });
+    }
+    job
 }
 
 /// Botão pequeno "copiar" com área de clique real (moldura só no hover).
@@ -1001,8 +1087,20 @@ impl ThreadsPage {
                     .await
             }
         }));
-        self.quests
-            .start(cx.svc.call(move |c| async move { c.questionnaires(&sid).await }));
+        self.quests.start(
+            cx.svc
+                .call(move |c| async move { c.questionnaires(&sid).await }),
+        );
+    }
+
+    /// Abre a thread já na mensagem achada (paleta Cmd/Ctrl+P): liga a busca da thread com o
+    /// mesmo texto, para destacar, e pede a rolagem até o turno.
+    pub fn jump_to_message(&mut self, id: ThreadId, turn_id: String, query: String) {
+        self.select(id);
+        self.msg_search_open = !query.trim().is_empty();
+        self.msg_query = query;
+        self.msg_scroll_to = Some(turn_id);
+        self.follow.entry(id).or_default().on = false;
     }
 
     /// Seleciona uma thread (usado pela captura de diagnóstico).
@@ -1329,7 +1427,9 @@ impl ThreadsPage {
                         self.quest_drafts.remove(&qid);
                         self.scroll_bottom = true;
                     }
-                    Err(e) => cx.toasts.error(trf("Não consegui enviar as respostas: {}", &[&e])),
+                    Err(e) => cx
+                        .toasts
+                        .error(trf("Não consegui enviar as respostas: {}", &[&e])),
                 }
                 self.turns.loaded_at = None;
             }
@@ -1777,37 +1877,79 @@ impl ThreadsPage {
             ui.vertical(|ui| {
                 ui.set_width(385.0);
                 ui.set_min_height(avail_h);
+                // Barra do topo: "+ Nova" à esquerda; ações (marcar lidas, buscar) alinhadas à direita.
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tr("Threads")).font(ui::semibold(16.0)));
                     if ui.add_enabled(self.create_task.is_none(), egui::Button::new(tr("+ Nova"))).clicked() {
                         self.create_task = Some(cx.svc.call(|c| async move { c.create_thread(None).await }));
                     }
-                    if ui::icon_button(ui, crate::icons::REFRESH, tr("Atualizar")).clicked() {
-                        self.list.loaded_at = None;
-                    }
-                    if self.unread_count() > 0 && ui::icon_button(ui, crate::icons::DONE_ALL, tr("Marcar todas como lidas")).clicked() {
-                        for t in &mut self.threads {
-                            t.unread = 0;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let open = self.list_search_open;
+                        let color = if open || !self.list_query.is_empty() { pal.accent } else { ui.visuals().text_color() };
+                        if ui::icon_button_colored(ui, crate::icons::SEARCH, &format!("{} · {}: {}", tr("Buscar nas threads"), tr("em todas as mensagens"), super::quick_search::shortcut_label(ui.ctx())), color).clicked() {
+                            self.list_search_open = !open;
+                            self.list_search_focus = !open;
+                            if open {
+                                self.list_query.clear();
+                            }
                         }
-                        self.read_task = Some(cx.svc.call(|c| async move { c.mark_all_threads_read().await }));
-                    }
+                        if self.unread_count() > 0 && ui::icon_button(ui, crate::icons::DONE_ALL, tr("Marcar todas como lidas")).clicked() {
+                            for t in &mut self.threads {
+                                t.unread = 0;
+                            }
+                            self.read_task = Some(cx.svc.call(|c| async move { c.mark_all_threads_read().await }));
+                        }
+                    });
                 });
-                ui.checkbox(&mut self.show_archived, egui::RichText::new(tr("arquivadas")).small());
+                if self.list_search_open {
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width() - 26.0;
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.list_query)
+                                .hint_text(tr("Buscar em título e resumo…"))
+                                .desired_width(w),
+                        );
+                        if std::mem::take(&mut self.list_search_focus) {
+                            r.request_focus();
+                        }
+                        let esc = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if ui::icon_button(ui, crate::icons::CLOSE, tr("Fechar busca (Esc)")).clicked() || esc {
+                            self.list_query.clear();
+                            self.list_search_open = false;
+                        }
+                    });
+                }
                 if let Some(e) = &self.list.error {
                     ui::error_text(ui, e);
                 }
                 egui::ScrollArea::vertical().id_salt("threads-list").auto_shrink([false, false]).max_height(avail_h - 70.0).show(ui, |ui| {
-                    let mut sorted: Vec<&ThreadSummary> = self.threads.iter().filter(|t| self.show_archived || t.status != ThreadStatus::Archived).collect();
-                    // Não lidas primeiro (como no WhatsApp); dentro de cada grupo, a mais recente em cima.
-                    sorted.sort_by_key(|t| (t.unread == 0, std::cmp::Reverse(t.last_activity_at)));
+                    let searching = !self.list_query.trim().is_empty();
+                    let mut found: Vec<(&ThreadSummary, thread_search::Hit)> = Vec::new();
+                    for t in &self.threads {
+                        // Arquivadas ficam fora da lista, mas aparecem quando a busca as acha.
+                        if !searching && t.status == ThreadStatus::Archived {
+                            continue;
+                        }
+                        if let Some(h) = thread_search::search(&self.list_query, &title_of(t), t.summary.as_deref().unwrap_or("")) {
+                            found.push((t, h));
+                        }
+                    }
+                    if searching {
+                        // melhor casamento primeiro; empate: a mais recente
+                        found.sort_by_key(|(t, h)| (std::cmp::Reverse(h.score), std::cmp::Reverse(t.last_activity_at)));
+                    } else {
+                        // Não lidas primeiro (como no WhatsApp); dentro de cada grupo, a mais recente em cima.
+                        found.sort_by_key(|(t, _)| (t.unread == 0, std::cmp::Reverse(t.last_activity_at)));
+                    }
+                    let sorted = found;
                     if sorted.is_empty() {
-                        ui.label(egui::RichText::new(tr("Nenhuma thread. Crie uma com “+ Nova” ou mande mensagem pelo Telegram/voz.")).weak());
+                        let msg = if searching { tr("Nada encontrado.") } else { tr("Nenhuma thread. Crie uma com “+ Nova” ou mande mensagem pelo Telegram/voz.") };
+                        ui.label(egui::RichText::new(msg).weak());
                     }
                     let mut click = None;
                     let n = sorted.len();
                     let divider = egui::Stroke::new(1.0, pal.border.linear_multiply(0.6));
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    for (i, t) in sorted.into_iter().enumerate() {
+                    for (i, (t, hit)) in sorted.into_iter().enumerate() {
                         let selected = self.selected == Some(t.id);
                         let fill = if selected { ui.visuals().selection.bg_fill.linear_multiply(0.35) } else { egui::Color32::TRANSPARENT };
                         let r = egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
@@ -1823,19 +1965,16 @@ impl ThreadsPage {
                                 if let Some(names) = self.trigger_map.get(&t.id.to_string()) {
                                     trigger_icon(ui, pal, names);
                                 }
-                                let title = if t.unread > 0 {
-                                    egui::RichText::new(title_of(t)).font(ui::semibold(13.0)).color(pal.text)
-                                } else {
-                                    egui::RichText::new(title_of(t)).font(ui::medium(13.0))
-                                };
-                                ui.add(egui::Label::new(title).truncate());
+                                let (font, color) = if t.unread > 0 { (ui::semibold(13.0), pal.text) } else { (ui::medium(13.0), ui.visuals().text_color()) };
+                                let job = highlight_job(&title_of(t), font, color, false, Some(&hit.title), ui.visuals().dark_mode);
+                                ui.add(egui::Label::new(job).truncate());
                             });
                             // resumo da conversa: até 3 linhas, itálico, truncado com "…"
                             if let Some(sm) = t.summary.as_deref().filter(|x| !x.trim().is_empty()) {
                                 ui.horizontal(|ui| {
                                     ui.add_space(14.0);
                                     let w = ui.available_width() - 2.0;
-                                    wrapped_label(ui, sm, egui::FontId::proportional(10.5), pal.text_weak, true, 3, w);
+                                    wrapped_label_hl(ui, sm, egui::FontId::proportional(10.5), pal.text_weak, true, 3, w, Some(&hit.summary));
                                 });
                             }
                             // Altura fixa: um layout centralizado dentro de uma coluna ocuparia toda a altura livre.
@@ -1991,14 +2130,20 @@ impl ThreadsPage {
                 tools.refining = None;
                 match r {
                     Ok(v) => {
-                        let text = v.get("prompt").and_then(|t| t.as_str()).unwrap_or("").trim();
+                        let text = v
+                            .get("prompt")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .trim();
                         if text.is_empty() {
                             cx.toasts.info(tr("A IA não devolveu um prompt."));
                         } else {
                             tools.undo = Some(std::mem::replace(buf, text.to_string()));
                         }
                     }
-                    Err(e) => cx.toasts.error(trf("Não consegui melhorar o prompt: {}", &[&e])),
+                    Err(e) => cx
+                        .toasts
+                        .error(trf("Não consegui melhorar o prompt: {}", &[&e])),
                 }
             }
         }
@@ -2343,8 +2488,120 @@ impl ThreadsPage {
                 if bar_button(ui, crate::icons::TUNE, color, None, true, tip).clicked() {
                     self.prompt_edit = Some((t.id, t.prompt.clone().unwrap_or_default()));
                 }
+                // Buscar nas mensagens desta thread (mesma busca inteligente da lista).
+                let sc = if self.msg_search_open || !self.msg_query.is_empty() {
+                    pal.accent
+                } else {
+                    weak
+                };
+                if bar_button(
+                    ui,
+                    crate::icons::SEARCH,
+                    sc,
+                    None,
+                    true,
+                    tr("Buscar nesta thread"),
+                )
+                .clicked()
+                {
+                    self.msg_search_open = !self.msg_search_open;
+                    self.msg_search_focus = self.msg_search_open;
+                    if !self.msg_search_open {
+                        self.msg_query.clear();
+                    }
+                }
             });
         });
+        // Achados da busca nesta thread: turnos (em ordem) cujo pedido ou resposta casam.
+        let hits: Vec<String> = if self.msg_search_open && !self.msg_query.trim().is_empty() {
+            self.turns
+                .data
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter(|tn| {
+                            thread_search::search_any(&self.msg_query, &ui::s(tn, "prompt"))
+                                .is_some()
+                                || thread_search::search_any(&self.msg_query, &ui::s(tn, "text"))
+                                    .is_some()
+                        })
+                        .map(|tn| ui::s(tn, "id"))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(sid) = &self.msg_scroll_to {
+            if let Some(p) = hits.iter().position(|h| h == sid) {
+                self.msg_hit = p;
+            }
+        }
+        if self.msg_search_open {
+            if self.msg_hit >= hits.len() {
+                self.msg_hit = 0;
+            }
+            let mut go: Option<isize> = None;
+            let mut close = false;
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.msg_query)
+                        .hint_text(tr("Buscar nas mensagens desta thread…"))
+                        .margin(crate::ui::input_margin())
+                        .desired_width((ui.available_width() - 150.0).max(160.0)),
+                );
+                if std::mem::take(&mut self.msg_search_focus) {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    self.msg_hit = 0;
+                    go = Some(0);
+                }
+                if r.has_focus() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = Some(if ui.input(|i| i.modifiers.shift) {
+                            -1
+                        } else {
+                            1
+                        });
+                    }
+                }
+                let label = if self.msg_query.trim().is_empty() {
+                    String::new()
+                } else if hits.is_empty() {
+                    tr("0 achados").to_string()
+                } else {
+                    format!("{}/{}", self.msg_hit + 1, hits.len())
+                };
+                ui.label(egui::RichText::new(label).small().color(pal.text_weak));
+                if ui::icon_button(ui, crate::icons::EXPAND_LESS, tr("Anterior (Shift+Enter)"))
+                    .clicked()
+                {
+                    go = Some(-1);
+                }
+                if ui::icon_button(ui, crate::icons::EXPAND_MORE, tr("Próximo (Enter)")).clicked()
+                {
+                    go = Some(1);
+                }
+                if ui::icon_button(ui, crate::icons::CLOSE, tr("Fechar busca (Esc)")).clicked() {
+                    close = true;
+                }
+            });
+            if let (Some(d), false) = (go, hits.is_empty()) {
+                let n = hits.len() as isize;
+                self.msg_hit = ((self.msg_hit as isize + d).rem_euclid(n)) as usize;
+                self.msg_scroll_to = Some(hits[self.msg_hit].clone());
+                self.follow.entry(t.id).or_default().on = false;
+            }
+            if close {
+                self.msg_search_open = false;
+                self.msg_query.clear();
+            }
+        }
         // resumo da conversa: linha inteira à esquerda, até 2 linhas (inteiro no hover)
         if let Some(sm) = t.summary.as_deref().filter(|x| !x.trim().is_empty()) {
             let w = ui.available_width() - 4.0;
@@ -2470,11 +2727,32 @@ impl ThreadsPage {
             )
         });
         let force_end = follow_on && !user_up && !dragging;
+        // texto a destacar nas mensagens (lido por `md` e `user_bubble`)
+        let hl_query = if self.msg_search_open {
+            self.msg_query.trim().to_string()
+        } else {
+            String::new()
+        };
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::NULL.with("thread-msg-query"), hl_query));
+        let search_hits = hits;
+        let search_cur = self.msg_hit;
+        // O alvo só é consumido quando o turno já está carregado (ao abrir pela paleta, a thread
+        // ainda pode estar carregando).
+        let search_scroll = match &self.msg_scroll_to {
+            Some(id) if turns.iter().any(|tn| ui::s(tn, "id") == *id) => self.msg_scroll_to.take(),
+            _ => None,
+        };
+        let force_end = force_end && search_scroll.is_none();
+        let mut end_y = 0.0f32;
         let chat = egui::ScrollArea::vertical()
             .id_salt(("chat", t.id))
             .auto_shrink([false, false])
             .max_height(hist_h)
-            .stick_to_bottom(follow_on)
+            // Um controlador só: o "seguir" abaixo (instantâneo). Com o
+            // `stick_to_bottom` do egui junto, os dois alinham o fim com poucos px
+            // de diferença e a conversa treme a cada quadro.
+            .stick_to_bottom(false)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add_space(6.0);
@@ -2502,7 +2780,8 @@ impl ThreadsPage {
                     }
                     // Escopo de id por turno: respostas com o mesmo Markdown
                     // (tabelas, blocos de código) não colidem entre si.
-                    ui.push_id(ui::s(turn, "id"), |ui| {
+                    let turn_id_s = ui::s(turn, "id");
+                    let group_resp = ui.push_id(ui::s(turn, "id"), |ui| {
                         // Balões do usuário do mesmo turno (a mensagem inicial
                         // e as enviadas no meio dele) ficam agrupados.
                         let prompts: Vec<&Value> = std::iter::once(turn)
@@ -2603,6 +2882,27 @@ impl ThreadsPage {
                             );
                         }
                     });
+                    // Busca na thread: contorno nos turnos achados (o atual mais forte) e rolagem.
+                    if let Some(pos) = search_hits.iter().position(|h| *h == turn_id_s) {
+                        let current = pos == search_cur;
+                        let r = group_resp.response.rect.expand(4.0);
+                        ui.painter().rect_stroke(
+                            r,
+                            6.0,
+                            egui::Stroke::new(
+                                if current { 2.5 } else { 1.0 },
+                                if current {
+                                    pal.accent
+                                } else {
+                                    pal.accent.linear_multiply(0.45)
+                                },
+                            ),
+                            egui::StrokeKind::Outside,
+                        );
+                        if search_scroll.as_deref() == Some(turn_id_s.as_str()) {
+                            ui.scroll_to_rect(r, Some(egui::Align::Center));
+                        }
+                    }
                 }
                 // Mensagens recém-enviadas, ainda sem turno na lista (eco otimista).
                 for e in &echoes {
@@ -2638,8 +2938,15 @@ impl ThreadsPage {
                     });
                 }
                 ui.add_space(8.0);
+                end_y = ui.cursor().top();
                 if force_end {
-                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    // Sem animação: o `scroll_to_cursor` padrão anima (0,1-0,3 s) e,
+                    // chamado a cada quadro com o fim mudando (caixa amarela), persegue
+                    // o alvo e treme.
+                    ui.scroll_to_cursor_animation(
+                        Some(egui::Align::BOTTOM),
+                        egui::style::ScrollAnimation::none(),
+                    );
                 }
             });
         // Rolou para cima: botão flutuante no canto inferior direito da conversa
@@ -2647,7 +2954,10 @@ impl ThreadsPage {
         let hidden_below =
             chat.content_size.y - chat.inner_rect.height() - chat.state.clamped_offset().y;
         let prev = self.follow.get(&t.id).copied().unwrap_or_default();
-        let prev = FollowState { on: prev.on || scroll_bottom, ..prev };
+        let prev = FollowState {
+            on: prev.on || scroll_bottom,
+            ..prev
+        };
         self.follow.insert(
             t.id,
             next_follow(
@@ -2658,9 +2968,19 @@ impl ThreadsPage {
                 user_up,
             ),
         );
-        if self.follow.get(&t.id).is_some_and(|f| f.on) && hidden_below > FOLLOW_SLACK {
-            // seguindo e ainda não no fim (altura mudou agora): mais um quadro
-            ui.ctx().request_repaint();
+        // O egui aplica a rolagem no FIM do passe e a corrige com o tamanho antigo do
+        // conteúdo: quando o texto cresce, o fim ficava desenhado fora do lugar por um
+        // ou dois quadros (o "tremor"). Enquanto o fim desenhado ainda se aproxima da
+        // borda, repete o passe antes de desenhar (`request_discard`; o egui entrega a
+        // entrada só no 1º passe, então cliques não se repetem).
+        let gap = end_y - chat.inner_rect.bottom();
+        let scrollable = chat.content_size.y > chat.inner_rect.height() + 0.5;
+        let last_gap = self.follow.get(&t.id).map_or(0.0, |f| f.gap);
+        if force_end && scrollable && gap.abs() > 0.5 && (gap - last_gap).abs() > 0.5 {
+            ui.ctx().request_discard("seguir o fim da conversa");
+        }
+        if let Some(f) = self.follow.get_mut(&t.id) {
+            f.gap = gap;
         }
         if hidden_below > 80.0 {
             let center = chat.inner_rect.right_bottom() - egui::vec2(34.0, 30.0);
@@ -2707,9 +3027,8 @@ impl ThreadsPage {
                 let id2 = qid.clone();
                 self.quest_task = Some((
                     qid,
-                    cx.svc.call(move |c| async move {
-                        c.answer_questionnaire(&id2, answers).await
-                    }),
+                    cx.svc
+                        .call(move |c| async move { c.answer_questionnaire(&id2, answers).await }),
                 ));
             }
         }
@@ -3047,12 +3366,76 @@ impl ThreadsPage {
     }
 }
 
-/// Renderiza Markdown (a IA responde em Markdown).
+/// Consulta da busca da thread aberta (vazia = sem destaque).
+fn msg_query(ui: &egui::Ui) -> String {
+    ui.ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::NULL.with("thread-msg-query")))
+        .unwrap_or_default()
+}
+
+/// Envolve em `` `…` `` (código em linha, que o viewer pinta com `code_bg_color`) as ocorrências
+/// dos termos, sem mexer em blocos de código nem em trechos que já são código.
+fn mark_matches(text: &str, query: &str) -> String {
+    let ranges = thread_search::term_ranges(query, text);
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // por char: dentro de bloco cercado (```) ou já dentro de código em linha?
+    let mut skip = vec![false; chars.len()];
+    let (mut in_fence, mut i) = (false, 0usize);
+    while i < chars.len() {
+        let end = chars[i..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map_or(chars.len(), |p| i + p);
+        let line: String = chars[i..end].iter().collect();
+        let fence = line.trim_start().starts_with("```");
+        if fence {
+            in_fence = !in_fence;
+        }
+        let mut ticks = 0;
+        for k in i..end {
+            if chars[k] == '`' {
+                ticks += 1;
+            }
+            skip[k] = in_fence || fence || ticks % 2 == 1 || chars[k] == '`';
+        }
+        i = end + 1;
+    }
+    let mut out = String::new();
+    let mut pos = 0;
+    for (a, b) in ranges {
+        if skip[a..b].iter().any(|&x| x) || chars[a..b].contains(&'\n') {
+            continue;
+        }
+        out.extend(&chars[pos..a]);
+        out.push('`');
+        out.extend(&chars[a..b]);
+        out.push('`');
+        pos = b;
+    }
+    out.extend(&chars[pos..]);
+    out
+}
+
+/// Renderiza Markdown (a IA responde em Markdown). Com a busca da thread ativa, os termos
+/// achados saem destacados em amarelo.
 fn md(ui: &mut egui::Ui, cache: &mut egui_commonmark::CommonMarkCache, text: &str) {
     let text = ui::clean_emoji(text);
+    let q = msg_query(ui);
     // Sem `max_image_width`: o viewer usa a largura disponível como teto, então
     // blocos de código e imagens nunca alargam o balão além do chat.
-    egui_commonmark::CommonMarkViewer::new().show(ui, cache, &text);
+    if q.is_empty() {
+        egui_commonmark::CommonMarkViewer::new().show(ui, cache, &text);
+    } else {
+        let marked = mark_matches(&text, &q);
+        ui.scope(|ui| {
+            ui.visuals_mut().code_bg_color =
+                egui::Color32::from_rgba_unmultiplied(255, 214, 0, 130);
+            egui_commonmark::CommonMarkViewer::new().show(ui, cache, &marked);
+        });
+    }
 }
 
 /// Um turno "principal" e os turnos que ele absorveu: mensagens enviadas
@@ -3192,11 +3575,28 @@ fn user_bubble(
                         ui.label(egui::RichText::new(a).size(11.0).color(pal.text_weak));
                     }
                     if !shown.trim().is_empty() {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&shown).color(pal.text))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        let q = msg_query(ui);
+                        if q.is_empty() {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&shown).color(pal.text))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        } else {
+                            let hits: HashSet<usize> = thread_search::term_ranges(&q, &shown)
+                                .into_iter()
+                                .flat_map(|(a, b)| a..b)
+                                .collect();
+                            let job = highlight_job(
+                                &shown,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                pal.text,
+                                false,
+                                Some(&hits),
+                                ui.visuals().dark_mode,
+                            );
+                            ui.add(egui::Label::new(job).wrap().selectable(true));
+                        }
                     }
                     for a in &atts {
                         attachment_view(ui, pal, acx, a);
@@ -4438,7 +4838,12 @@ mod tests {
 
     #[test]
     fn follow_mode_behaves_like_a_chat() {
-        let st = |on, offset, content| FollowState { on, offset, content };
+        let st = |on, offset, content| FollowState {
+            on,
+            offset,
+            content,
+            gap: 0.0,
+        };
         // no fim: segue
         assert!(next_follow(st(true, 900.0, 1000.0), 900.0, 1000.0, 0.0, false).on);
         // resposta nova cresce o conteúdo (hidden_below grande) sem o usuário mexer: segue

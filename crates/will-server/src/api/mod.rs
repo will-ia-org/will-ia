@@ -216,6 +216,7 @@ pub fn router(state: App) -> Router {
                 .delete(threads::delete_one),
         )
         .route("/threads/{id}/turns", get(threads::turns))
+        .route("/search/messages", get(threads::search_messages))
         .route("/threads/{id}/messages", post(threads::send))
         .route("/threads/{id}/questionnaires", get(threads::questionnaires))
         .route(

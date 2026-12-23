@@ -18,15 +18,15 @@ use parking_lot::{Mutex, RwLock};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{json, Value};
 pub use session::SessionUsage;
-use session::{Cmd, PendingMap, PendingTask, SessionHandle, SessionRunner};
+use session::{Cmd, SessionHandle, SessionRunner};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use will_core::settings::RealtimeSettings;
-use will_core::{BrainHost, Event, EventBus, Module, ModuleStatus, ThreadId, TurnId};
+use will_core::{BrainHost, Event, EventBus, Module, ModuleStatus};
 
 pub use protocol::SessionVariant;
 pub use speech::clean_for_speech;
@@ -36,7 +36,6 @@ pub const DEFAULT_ENDPOINT: &str = "wss://api.openai.com/v1/realtime";
 /// Capacidade do broadcast de áudio: respostas longas chegam em rajadas de centenas
 /// de deltas; um consumidor que atrase além disso perderia áudio (`Lagged`).
 const AUDIO_OUT_CAPACITY: usize = 16384;
-const NOTIFICATION_BODY_CHARS: usize = 200;
 
 /// O que sai da sessão em direção à UI.
 #[derive(Debug, Clone)]
@@ -77,10 +76,8 @@ pub struct RealtimeManager {
     config: RwLock<Config>,
     session: Mutex<Option<Arc<SessionHandle>>>,
     voice: Mutex<VoiceState>,
-    pending: Mutex<PendingMap>,
     audio_out: broadcast::Sender<AudioOut>,
     ptt_down: AtomicBool,
-    listener_spawned: AtomicBool,
     /// Resumo da última sessão encerrada (tokens, custo estimado, duração).
     last_session: Mutex<Option<Value>>,
     next_session_id: AtomicU64,
@@ -107,10 +104,8 @@ impl RealtimeManager {
                 since: None,
                 last_error: None,
             }),
-            pending: Mutex::new(PendingMap::new()),
             audio_out,
             ptt_down: AtomicBool::new(false),
-            listener_spawned: AtomicBool::new(false),
             last_session: Mutex::new(None),
             next_session_id: AtomicU64::new(1),
         })
@@ -151,8 +146,6 @@ impl RealtimeManager {
             tracing::debug!("voz: start ignorado, sessão já ativa");
             return Err("sessão de voz já ativa".into());
         }
-        self.spawn_brain_listener();
-
         let id = self.next_session_id.fetch_add(1, Ordering::SeqCst);
         let span = tracing::info_span!(
             "voice_session",
@@ -266,22 +259,15 @@ impl RealtimeManager {
         self.session.lock().is_some()
     }
 
-    /// `{active, state, since, pending_tasks, model, activation}`.
+    /// `{active, state, since, model, activation}`.
     pub fn status(&self) -> Value {
         let cfg = self.config.read();
         let v = self.voice.lock();
-        let pending: Vec<Value> = self
-            .pending
-            .lock()
-            .iter()
-            .map(|(id, p)| json!({"task_id": id.to_string(), "thread_id": p.thread_id.to_string(), "started_at": p.started_at}))
-            .collect();
         json!({
             "active": self.is_active(),
             "state": v.state,
             "detail": v.detail,
             "since": v.since,
-            "pending_tasks": pending,
             "model": cfg.settings.model,
             "activation": cfg.settings.activation,
             "enabled": cfg.settings.enabled,
@@ -386,20 +372,6 @@ impl RealtimeManager {
         let _ = self.audio_out.send(AudioOut::Control(value));
     }
 
-    pub(crate) fn track_pending(&self, turn_id: TurnId, thread_id: ThreadId) {
-        self.pending.lock().insert(
-            turn_id,
-            PendingTask {
-                thread_id,
-                started_at: chrono::Utc::now(),
-            },
-        );
-    }
-
-    pub(crate) fn pending_count(&self) -> usize {
-        self.pending.lock().len()
-    }
-
     /// Fecha a contabilidade de uma sessão: grava em `ai_costs`, emite `CostRecorded`
     /// e guarda o resumo para a UI.
     pub(crate) fn session_finished(&self, id: u64, usage: SessionUsage, duration: Duration) {
@@ -475,106 +447,6 @@ impl RealtimeManager {
             drop(slot);
             self.voice.lock().since = None;
             self.publish_module_status();
-        }
-    }
-
-    fn spawn_brain_listener(self: &Arc<Self>) {
-        if self.listener_spawned.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let weak: Weak<Self> = Arc::downgrade(self);
-        let mut rx = self.deps.host.subscribe();
-        tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        let Some(mgr) = weak.upgrade() else { break };
-                        mgr.on_bus_event(event);
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(lost = n, "realtime: eventos do cérebro perdidos (lag)");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-    }
-
-    fn on_bus_event(&self, event: Event) {
-        match event {
-            Event::TurnFinished {
-                turn_id, result, ..
-            } => {
-                let Some(task) = self.pending.lock().remove(&turn_id) else {
-                    return;
-                };
-                tracing::info!(
-                    turn_id = %turn_id,
-                    thread_id = %task.thread_id,
-                    is_error = result.is_error,
-                    chars = result.text.chars().count(),
-                    waited_secs = (chrono::Utc::now() - task.started_at).num_seconds(),
-                    "voz: resultado do cérebro recebido"
-                );
-                let limit = self.config.read().settings.brain_speech_limit_chars;
-                let clean = clean_for_speech(&result.text, limit);
-                let speech = format!("[Resultado do cérebro para a tarefa {turn_id}]: {clean}");
-                self.deliver_brain_text(speech, "O cérebro terminou", &result.text);
-            }
-            Event::TurnFailed {
-                thread_id,
-                turn_id,
-                error,
-                ..
-            } => {
-                let matched = {
-                    let mut pending = self.pending.lock();
-                    match turn_id {
-                        Some(id) => pending.remove(&id).is_some(),
-                        None => {
-                            let before = pending.len();
-                            pending.retain(|_, p| p.thread_id != thread_id);
-                            pending.len() != before
-                        }
-                    }
-                };
-                if !matched {
-                    return;
-                }
-                tracing::warn!(turn_id = ?turn_id, %thread_id, error = %error, "voz: tarefa do cérebro falhou");
-                let limit = self.config.read().settings.brain_speech_limit_chars;
-                let clean = clean_for_speech(&error, limit.min(400));
-                let speech = format!("[O cérebro falhou: {clean}]");
-                self.deliver_brain_text(speech, "O cérebro falhou", &error);
-            }
-            _ => {}
-        }
-    }
-
-    /// Injeta na sessão aberta ou, se não houver, notifica.
-    fn deliver_brain_text(&self, speech: String, title: &str, full_text: &str) {
-        let delivered = {
-            let session = self.session.lock().clone();
-            session.is_some_and(|h| h.send(Cmd::BrainText(speech)))
-        };
-        if delivered {
-            tracing::debug!(
-                chars = full_text.chars().count(),
-                "voz: resultado do cérebro injetado na sessão"
-            );
-            return;
-        }
-        tracing::info!(
-            chars = full_text.chars().count(),
-            "voz: sem sessão ativa; resultado do cérebro vira notificação"
-        );
-        let body: String = full_text.chars().take(NOTIFICATION_BODY_CHARS).collect();
-        self.deps.bus.emit(Event::Notification {
-            title: title.to_string(),
-            body,
-        });
-        if self.pending_count() == 0 && self.voice.lock().state == "brain_working" {
-            self.set_state("stopped", None);
         }
     }
 }

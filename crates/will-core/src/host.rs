@@ -87,31 +87,29 @@ pub trait ThreadHost: Send + Sync {
 
 pub type SharedThreadHost = Arc<dyn ThreadHost>;
 
-/// Resultado de uma delegação ao cérebro iniciada pela voz.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct BrainTask {
-    pub thread_id: ThreadId,
-    pub turn_id: TurnId,
-}
-
-/// O que a voz (Realtime) precisa do orquestrador.
+/// O que a voz (Realtime) precisa do orquestrador: **só leitura** das threads, em 3 passos
+/// (achar a thread → achar mensagens nela → ver o contexto em volta de uma mensagem).
+/// A voz não envia nada ao cérebro; quem escreve nas threads é o usuário, pelo chat.
 #[async_trait::async_trait]
 pub trait BrainHost: Send + Sync {
-    /// Envia o prompt ao cérebro e retorna imediatamente. `thread`: id (prefixo) ou
-    /// título de uma thread existente para continuar nela; `new_thread`: começa uma
-    /// conversa nova; sem ambos, usa a thread de voz atual. `title`: título curto
-    /// proposto pela voz para uma thread nova (senão deriva do primeiro pedido).
-    async fn ask_brain(
+    /// 1) Busca inteligente de threads (título + resumo), mais relevantes primeiro.
+    /// Query vazia = as mais recentes. Cada item traz a dica do próximo passo.
+    async fn search_threads(&self, query: &str, limit: usize) -> Result<serde_json::Value, String>;
+    /// 2) Busca inteligente nas mensagens de uma thread (id/prefixo ou título).
+    async fn search_messages(
         &self,
-        prompt: &str,
-        new_thread: bool,
-        thread: Option<&str>,
-        title: Option<&str>,
-    ) -> Result<BrainTask, String>;
-    /// Threads existentes (não arquivadas), mais recentes primeiro, para a voz
-    /// oferecer "continuar o assunto X".
-    async fn brain_threads(&self) -> Result<Vec<ThreadSummary>, String>;
-    /// Há turno em andamento na thread de voz?
-    async fn brain_busy(&self) -> bool;
+        thread: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<serde_json::Value, String>;
+    /// 3) Contexto local: `before` mensagens antes e `after` depois de `message_id`.
+    async fn message_context(
+        &self,
+        thread: &str,
+        message_id: &str,
+        before: usize,
+        after: usize,
+        max_chars: usize,
+    ) -> Result<serde_json::Value, String>;
     fn subscribe(&self) -> broadcast::Receiver<Event>;
 }

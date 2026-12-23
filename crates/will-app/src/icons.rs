@@ -11,6 +11,7 @@ pub use egui_material_icons::MaterialIcon;
 
 pub const CHEVRON_RIGHT: MaterialIcon = m::ICON_CHEVRON_RIGHT;
 pub const EXPAND_MORE: MaterialIcon = m::ICON_EXPAND_MORE;
+pub const EXPAND_LESS: MaterialIcon = m::ICON_EXPAND_LESS;
 pub const CLOSE: MaterialIcon = m::ICON_CLOSE;
 pub const CHECK_CIRCLE: MaterialIcon = m::ICON_CHECK_CIRCLE;
 pub const ERROR: MaterialIcon = m::ICON_ERROR;
@@ -60,6 +61,7 @@ pub const PAUSE: MaterialIcon = m::ICON_PAUSE;
 pub const ALL: &[(&str, MaterialIcon)] = &[
     ("CHEVRON_RIGHT", CHEVRON_RIGHT),
     ("EXPAND_MORE", EXPAND_MORE),
+    ("EXPAND_LESS", EXPAND_LESS),
     ("CLOSE", CLOSE),
     ("ARROW_DOWNWARD", ARROW_DOWNWARD),
     ("STOP", STOP),

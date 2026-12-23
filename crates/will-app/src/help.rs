@@ -120,7 +120,7 @@ pub const TELEGRAM: Help = Help {
 
 pub const VOICE_SESSION: Help = Help {
     title: "Como usar a voz",
-    intro: "A voz usa o OpenAI Realtime com o microfone e o alto-falante deste computador. Perguntas rápidas são respondidas pela própria voz; tarefas e tudo que depende da sua base de conhecimento vão para o cérebro (Claude) pela ferramenta ask_brain e a resposta é lida em voz alta.",
+    intro: "A voz usa o OpenAI Realtime com o microfone e o alto-falante deste computador. A voz só lê e conversa: ela busca a thread, busca as mensagens dentro dela e vê o contexto em volta de uma mensagem, sem enviar nada. Para agir numa thread, escreva no chat.",
     steps: &[
         ("Ligar a sessão", "Clique em Iniciar (ou use o atalho global). O indicador flutuante mostra o estado: ouvindo, pensando, falando."),
         ("Falar", "No modo Alternar, o microfone fica aberto e o servidor detecta quando você terminou. No modo Push-to-talk, segure o botão ou o atalho enquanto fala; \"Enviar agora\" força o fim do turno."),

@@ -8,6 +8,7 @@ pub mod costs;
 pub mod dashboard;
 pub mod logs;
 pub mod questionnaire;
+pub mod quick_search;
 pub mod recordings;
 pub mod schedules;
 pub mod settings;
@@ -15,6 +16,7 @@ pub mod tasks;
 pub mod threads;
 pub mod triggers;
 pub mod users;
+pub mod voice_tools;
 
 use crate::i18n::tr;
 use crate::service::Service;
@@ -122,6 +124,8 @@ pub enum Nav {
     /// Painel Gantt de tarefas (primeiro item do menu).
     Tasks,
     Threads,
+    /// Chamadas de ferramenta da voz em tempo real.
+    VoiceTools,
     Schedules,
     Browser,
     Approvals,
@@ -149,6 +153,7 @@ impl Nav {
             "dashboard" | "status" => Nav::Settings(SettingsSection::General),
             "tasks" => Nav::Tasks,
             "threads" => Nav::Threads,
+            "voz" | "voice-tools" => Nav::VoiceTools,
             "schedules" | "triggers" => Nav::Schedules,
             "browser" => Nav::Browser,
             "approvals" => Nav::Approvals,
@@ -223,6 +228,8 @@ pub struct Pages {
     pub connect: connect::ConnectPage,
     pub tasks: tasks::TasksPage,
     pub threads: threads::ThreadsPage,
+    pub voice_tools: voice_tools::VoiceToolsPage,
+    pub quick_search: quick_search::QuickSearch,
     pub schedules: schedules::SchedulesPage,
     pub triggers: triggers::TriggersPage,
     pub browser: browser::BrowserPage,
@@ -251,6 +258,7 @@ impl Pages {
         match nav {
             Nav::Tasks => self.tasks.ui(ui, cx),
             Nav::Threads => self.threads.ui(ui, cx),
+            Nav::VoiceTools => self.voice_tools.ui(ui, cx),
             // Triggers: abas "WhatsApp e E-mail" (regras) e "Agendamentos" (relógio).
             Nav::Schedules => {
                 crate::ui::heading_help(

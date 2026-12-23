@@ -404,6 +404,14 @@ impl Storage {
         Ok(())
     }
 
+    pub async fn count_turns(&self, thread_id: ThreadId) -> Result<i64> {
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM turns WHERE thread_id = ?")
+            .bind(thread_id.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n)
+    }
+
     /// Prompt do primeiro turno da thread (para derivar o título), se houver.
     pub async fn first_turn_prompt(&self, thread_id: ThreadId) -> Result<Option<String>> {
         let row: Option<(String,)> = sqlx::query_as(
@@ -416,12 +424,25 @@ impl Storage {
     }
 
     pub async fn list_turns(&self, thread_id: ThreadId, limit: i64) -> Result<Vec<TurnRecord>> {
-        let rows =
-            sqlx::query("SELECT * FROM turns WHERE thread_id = ? ORDER BY started_at DESC LIMIT ?")
-                .bind(thread_id.to_string())
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await?;
+        self.list_turns_page(thread_id, limit, 0).await
+    }
+
+    /// Página de turnos: pula os `skip` mais recentes e traz os `limit` seguintes
+    /// (devolvidos em ordem cronológica). Usada pela voz para paginar para trás.
+    pub async fn list_turns_page(
+        &self,
+        thread_id: ThreadId,
+        limit: i64,
+        skip: i64,
+    ) -> Result<Vec<TurnRecord>> {
+        let rows = sqlx::query(
+            "SELECT * FROM turns WHERE thread_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?",
+        )
+        .bind(thread_id.to_string())
+        .bind(limit)
+        .bind(skip.max(0))
+        .fetch_all(&self.pool)
+        .await?;
         let mut out = Vec::new();
         for r in rows {
             let id: String = r.get("id");

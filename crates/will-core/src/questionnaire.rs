@@ -98,7 +98,9 @@ fn check(what: &str, s: &str, min: usize, max: usize) -> Result<(), String> {
         ));
     }
     if n > max {
-        return Err(format!("{what}: longo demais ({n} caracteres; máximo {max})"));
+        return Err(format!(
+            "{what}: longo demais ({n} caracteres; máximo {max})"
+        ));
     }
     Ok(())
 }
@@ -151,7 +153,9 @@ pub fn parse_spec(args: &Value) -> Result<QuestionnaireSpec, String> {
             .and_then(|o| o.as_array())
             .ok_or_else(|| format!("pergunta {n} (options): lista obrigatória"))?;
         if opts.is_empty() {
-            return Err(format!("pergunta {n} (options): precisa de ao menos 1 opção"));
+            return Err(format!(
+                "pergunta {n} (options): precisa de ao menos 1 opção"
+            ));
         }
         if opts.len() > MAX_OPTIONS {
             return Err(format!(
@@ -345,9 +349,12 @@ mod tests {
         let ok = check_answers(&spec, &ans).unwrap();
         assert_eq!(ok[1].other.as_deref(), Some("Relatórios"));
         let msg = answers_message(&spec, &ok, "08/12/2026 14:03:22");
-        assert!(msg.starts_with("## Escolha do ambiente\n\n**Enviado em:** 08/12/2026 14:03:22\n\n---\n"));
+        assert!(msg
+            .starts_with("## Escolha do ambiente\n\n**Enviado em:** 08/12/2026 14:03:22\n\n---\n"));
         assert!(msg.contains("**Qual ambiente?**\n\n- Produção\n"));
-        assert!(msg.contains("**Quais módulos?**\n\n- Vendas\n- Outro\n\n*Detalhes adicionais:* Relatórios"));
+        assert!(msg.contains(
+            "**Quais módulos?**\n\n- Vendas\n- Outro\n\n*Detalhes adicionais:* Relatórios"
+        ));
         // sem seções, sem cabeçalhos ###
         assert!(!msg.contains("###"));
     }
@@ -364,7 +371,10 @@ mod tests {
         }));
         let spec = parse_spec(&v).unwrap();
         let ans: Vec<Answer> = (0..3)
-            .map(|_| Answer { selected: vec![0], other: None })
+            .map(|_| Answer {
+                selected: vec![0],
+                other: None,
+            })
             .collect();
         let msg = answers_message(&spec, &ans, "x");
         assert_eq!(msg.matches("### Entrega").count(), 1);
@@ -385,9 +395,7 @@ mod tests {
         // pergunta sem nada
         assert!(check_answers(&spec, &[a(vec![], None), a(vec![0], None)]).is_err());
         // única com opção + outro
-        assert!(
-            check_answers(&spec, &[a(vec![0], Some("x")), a(vec![0], None)]).is_err()
-        );
+        assert!(check_answers(&spec, &[a(vec![0], Some("x")), a(vec![0], None)]).is_err());
         // só "Outro" vale
         assert!(check_answers(&spec, &[a(vec![], Some("Dev")), a(vec![1], None)]).is_ok());
         // índice inexistente

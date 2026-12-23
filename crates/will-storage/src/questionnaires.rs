@@ -128,6 +128,11 @@ mod tests {
         let q = st.get_questionnaire(&id).await.unwrap();
         assert_eq!(q.answers.unwrap()[0].selected, vec![0]);
         st.reopen_questionnaire(&id).await.unwrap();
-        assert!(st.get_questionnaire(&id).await.unwrap().answered_at.is_none());
+        assert!(st
+            .get_questionnaire(&id)
+            .await
+            .unwrap()
+            .answered_at
+            .is_none());
     }
 }

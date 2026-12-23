@@ -38,6 +38,8 @@ mod permissions;
 mod platform;
 mod profiles;
 mod screens;
+#[cfg(test)]
+mod scroll_follow_test;
 mod service;
 mod speak_cache;
 mod ui;

@@ -46,30 +46,46 @@ pub fn tools_spec() -> Value {
     json!([
         {
             "type": "function",
-            "name": "ask_brain",
-            "description": "Delega ao cérebro (Claude Code) tarefas que exigem pesquisa, memória de longo prazo, leitura/escrita de arquivos, execução de scripts ou raciocínio longo. Chame novamente para acrescentar contexto a uma tarefa em andamento.",
+            "name": "search_threads",
+            "description": "Busca inteligente de threads (conversas) pelo título e resumo: ignora acentos e maiúsculas, aceita pedaços de palavra, cada palavra da frase vale por si e palavras próximas pesam mais. Devolve as mais relevantes primeiro. Frase vazia = as mais recentes. Só leitura. Cada thread traz a dica do próximo passo opcional (search_messages).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "prompt": { "type": "string", "description": "Pedido completo, em texto, para o cérebro." },
-                    "new_thread": { "type": "boolean", "description": "true para começar uma conversa nova com o cérebro (contexto limpo)." },
-                    "thread": { "type": "string", "description": "Para continuar um assunto existente: id (ou prefixo) ou título de uma thread retornada por list_threads. Sem isto, usa a thread de voz atual." },
-                    "title": { "type": "string", "description": "Título curto (2 a 5 palavras, em português) que identifica o assunto, derivado do pedido. Informe sempre que new_thread for true." }
+                    "query": { "type": "string", "description": "Frase de busca (palavras ou pedaços de palavras do assunto)." },
+                    "limit": { "type": "integer", "description": "Máximo de threads (1 a 15, padrão 6)." }
                 },
-                "required": ["prompt"]
+                "required": ["query"]
             }
         },
         {
             "type": "function",
-            "name": "list_threads",
-            "description": "Lista as conversas (threads) existentes com o cérebro: id, título/assunto, origem, última atividade e se há trabalho em andamento. Use para oferecer ao usuário continuar um assunto em vez de começar do zero.",
-            "parameters": { "type": "object", "properties": {} }
+            "name": "search_messages",
+            "description": "Busca inteligente nas mensagens (mesma engine): com `thread`, busca só nela; SEM `thread`, busca em todas as threads e cada mensagem volta com o nome da sua thread. Devolve as mais relevantes primeiro, com um trecho e o message_id. Só leitura. Traz dicas opcionais: message_context para ver o entorno e, numa busca com thread, expandir para todas as threads.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "Opcional: thread_id (ou prefixo) ou título, vindo de search_threads. Omita para buscar em todas as threads." },
+                    "query": { "type": "string", "description": "Frase de busca. Vazia = as mensagens mais recentes." },
+                    "limit": { "type": "integer", "description": "Máximo de mensagens (1 a 15, padrão 6)." }
+                },
+                "required": ["query"]
+            }
         },
         {
             "type": "function",
-            "name": "brain_status",
-            "description": "Verifica se o cérebro ainda está trabalhando na última tarefa.",
-            "parameters": { "type": "object", "properties": {} }
+            "name": "message_context",
+            "description": "Mostra o que se conversava em volta de uma mensagem: traz `before` mensagens anteriores e `after` posteriores ao message_id (pergunta e resposta de cada uma). Só leitura.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "thread_id (ou prefixo) ou título." },
+                    "message_id": { "type": "string", "description": "message_id vindo de search_messages." },
+                    "before": { "type": "integer", "description": "Quantas mensagens antes (0 a 10, padrão 4)." },
+                    "after": { "type": "integer", "description": "Quantas mensagens depois (0 a 10, padrão 2)." },
+                    "max_chars": { "type": "integer", "description": "Limite de caracteres por texto (200 a 6000, padrão 1500)." }
+                },
+                "required": ["thread", "message_id"]
+            }
         }
     ])
 }
@@ -77,7 +93,7 @@ pub fn tools_spec() -> Value {
 /// Instruções da persona + orientação fixa sobre as ferramentas (threads).
 pub fn instructions_with_tools(settings: &RealtimeSettings) -> String {
     format!(
-        "{}\n\nFerramentas: `list_threads` lista os assuntos (threads) já abertos com o cérebro. Quando o usuário mencionar um assunto que pode já existir, ou pedir para continuar algo, chame `list_threads`, diga em uma frase quais assuntos existem (pelo título) e pergunte se quer continuar um deles ou começar um novo. Para continuar, chame `ask_brain` com `thread` igual ao título ou id escolhido; para começar do zero, `new_thread: true` junto com `title`, um título curto (2 a 5 palavras) que resuma o assunto, por exemplo \"Relatório de vendas\" ou \"Viagem a Recife\". Nunca use títulos genéricos como \"Voz\" ou \"Conversa\". Sem indicação, `ask_brain` segue na thread atual.",
+        "{}\n\nVocê é uma voz de conversa sobre o conteúdo das threads do usuário: só lê e conversa, não envia nada nem executa tarefas (se ele quiser agir numa thread, ele escreve no chat). Três ferramentas de leitura, em passos opcionais: 1) `search_threads` acha a thread pelo assunto; 2) `search_messages` acha as mensagens relevantes (numa thread ou, sem `thread`, em todas — se a busca na thread não satisfizer, expanda para todas); 3) `message_context` mostra o que se falava antes e depois de uma mensagem. Comece pelo passo mais barato que resolva e só desça se precisar, para não gastar contexto. Use frases de busca curtas com as palavras-chave que o usuário falou. Ao falar de quando algo aconteceu, use o campo `time_ago` (\"há 3 dias\"), nunca a data em formato técnico. Fale de forma natural e curta sobre o que leu; se não achou, diga que não achou em vez de inventar.",
         settings.instructions.trim()
     )
 }
@@ -321,22 +337,21 @@ pub fn classify(v: &Value) -> ServerEvent {
     }
 }
 
-/// Argumentos da ferramenta `ask_brain`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct AskBrainArgs {
-    pub prompt: String,
-    #[serde(default)]
-    pub new_thread: bool,
-    /// Thread existente (id/prefixo ou título) para continuar.
-    #[serde(default)]
-    pub thread: Option<String>,
-    /// Título curto proposto para uma thread nova.
-    #[serde(default)]
-    pub title: Option<String>,
+/// Argumentos das ferramentas de busca/leitura da voz (campos ausentes → `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ToolArgs {
+    pub query: String,
+    pub thread: String,
+    pub message_id: String,
+    pub limit: Option<usize>,
+    pub before: Option<usize>,
+    pub after: Option<usize>,
+    pub max_chars: Option<usize>,
 }
 
-/// Faz o parse dos argumentos (string JSON) de `ask_brain`.
-pub fn parse_ask_brain_args(raw: &str) -> Result<AskBrainArgs, String> {
+/// Faz o parse dos argumentos (string JSON) de uma ferramenta de leitura.
+pub fn parse_tool_args(raw: &str) -> Result<ToolArgs, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("argumentos vazios".into());
@@ -349,12 +364,7 @@ pub fn parse_ask_brain_args(raw: &str) -> Result<AskBrainArgs, String> {
         }
         other => other,
     };
-    let args: AskBrainArgs =
-        serde_json::from_value(v).map_err(|e| format!("argumentos inválidos: {e}"))?;
-    if args.prompt.trim().is_empty() {
-        return Err("prompt vazio".into());
-    }
-    Ok(args)
+    serde_json::from_value(v).map_err(|e| format!("argumentos inválidos: {e}"))
 }
 
 #[cfg(test)]
@@ -388,8 +398,14 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["ask_brain", "list_threads", "brain_status"]);
-        assert_eq!(s["tools"][0]["parameters"]["required"], json!(["prompt"]));
+        assert_eq!(
+            names,
+            vec!["search_threads", "search_messages", "message_context"]
+        );
+        assert_eq!(
+            s["tools"][2]["parameters"]["required"],
+            json!(["thread", "message_id"])
+        );
         assert!(s.get("type").is_none());
     }
 
@@ -450,26 +466,21 @@ mod tests {
     }
 
     #[test]
-    fn parses_ask_brain_args() {
-        let a =
-            parse_ask_brain_args(r#"{"prompt":"liste meus arquivos","new_thread":true}"#).unwrap();
-        assert_eq!(a.prompt, "liste meus arquivos");
-        assert!(a.new_thread);
-        let b = parse_ask_brain_args(r#"{"prompt":"oi"}"#).unwrap();
-        assert!(!b.new_thread);
-        assert!(b.title.is_none());
-        let t = parse_ask_brain_args(
-            r#"{"prompt":"revise o relatório","new_thread":true,"title":"Relatório de vendas"}"#,
-        )
-        .unwrap();
-        assert_eq!(t.title.as_deref(), Some("Relatório de vendas"));
+    fn parses_tool_args() {
+        let a = parse_tool_args(r#"{"thread":"Vendas","query":"deploy","limit":5}"#).unwrap();
+        assert_eq!(
+            (a.thread.as_str(), a.query.as_str(), a.limit),
+            ("Vendas", "deploy", Some(5))
+        );
+        let b = parse_tool_args(r#"{"message_id":"ab"}"#).unwrap();
+        assert!(b.thread.is_empty() && b.before.is_none());
         // duplamente codificado
-        let c = parse_ask_brain_args(r#""{\"prompt\":\"x\"}""#).unwrap();
-        assert_eq!(c.prompt, "x");
-        assert!(parse_ask_brain_args("").is_err());
-        assert!(parse_ask_brain_args("{}").is_err());
-        assert!(parse_ask_brain_args(r#"{"prompt":"  "}"#).is_err());
-        assert!(parse_ask_brain_args("not json").is_err());
+        assert_eq!(
+            parse_tool_args(r#""{\"query\":\"x\"}""#).unwrap().query,
+            "x"
+        );
+        assert!(parse_tool_args("").is_err());
+        assert!(parse_tool_args("not json").is_err());
     }
 
     #[test]
@@ -498,13 +509,13 @@ mod tests {
             classify(&json!({"type":"response.audio_transcript.done","transcript":"oi"})),
             ServerEvent::OutputTranscript("oi".into())
         );
-        let fc = json!({"type":"response.function_call_arguments.done","name":"ask_brain","call_id":"c1","arguments":"{\"prompt\":\"p\"}"});
+        let fc = json!({"type":"response.function_call_arguments.done","name":"search_messages","call_id":"c1","arguments":"{\"thread\":\"p\"}"});
         assert_eq!(
             classify(&fc),
             ServerEvent::FunctionCall {
-                name: "ask_brain".into(),
+                name: "search_messages".into(),
                 call_id: "c1".into(),
-                arguments: "{\"prompt\":\"p\"}".into()
+                arguments: "{\"thread\":\"p\"}".into()
             }
         );
         let err = json!({"type":"error","error":{"type":"invalid_request_error","code":"unknown_parameter","message":"Unknown parameter: 'session.audio'.","param":"session.audio"}});

@@ -466,6 +466,17 @@ impl WillApp {
                     self.voice.on_voice_event(state, detail.as_deref());
                 }
             }
+            Event::VoiceTool { user, .. } => {
+                let me = self
+                    .snap
+                    .principal
+                    .as_ref()
+                    .map(|p| p.username.clone())
+                    .unwrap_or_else(|| "local".into());
+                if user.as_deref().map(|u| u == me).unwrap_or(true) {
+                    self.pages.voice_tools.on_event(&ev);
+                }
+            }
             Event::Notification { title, body } => {
                 self.toasts.info(format!("{title}: {body}"));
                 // Janela oculta: notificação nativa na máquina do app. Com o
@@ -765,6 +776,50 @@ impl WillApp {
         self.apply_recording_hotkey();
     }
 
+    /// Sinalização da voz no canto inferior esquerdo, logo acima do botão do microfone
+    /// (substitui a janelinha flutuante, que brigava com o botão "ir para a última mensagem").
+    fn voice_status_strip(&self, ui: &mut egui::Ui) {
+        let s = self.voice.overlay.lock();
+        let (label, color) = crate::voice::overlay::label_for(&s.state);
+        let t = ui.input(|i| i.time) as f32;
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(60));
+        let pulse = match s.state.as_str() {
+            "speaking" | "thinking" | "brain_working" | "connecting" => 0.5 + 0.5 * (t * 4.0).sin(),
+            _ => 0.0,
+        };
+        let level = (s.level * 6.0).clamp(0.0, 1.0).max(pulse * 0.6);
+        let sub = if s.ptt_mode {
+            Some(
+                if s.ptt_down {
+                    tr("segurando para falar")
+                } else {
+                    tr("segure o atalho para falar")
+                }
+                .to_string(),
+            )
+        } else {
+            s.last_transcript.clone()
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+            ui.painter().circle_filled(
+                rect.center(),
+                5.0 + 4.0 * level,
+                color.linear_multiply(0.25),
+            );
+            ui.painter().circle_filled(rect.center(), 4.5, color);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(egui::RichText::new(label).strong().size(12.5).color(color));
+                if let Some(sub) = sub {
+                    ui.add(egui::Label::new(egui::RichText::new(sub).small().weak()).truncate());
+                }
+            });
+        });
+    }
+
     fn nav_panel(&mut self, ui: &mut egui::Ui) {
         let voice_active = self.voice.session_active;
         let pending = self.snap.pending_approvals.len();
@@ -777,6 +832,9 @@ impl WillApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
+                if self.voice.overlay_visible() {
+                    self.voice_status_strip(ui);
+                }
                 // Três colunas iguais na largura do menu: voz · configurações · sair.
                 let admin = self.snap.is_admin();
                 let can_voice = !self.voice.busy() && self.snap.settings.realtime.enabled;
@@ -866,6 +924,7 @@ impl WillApp {
                 let mut items: Vec<(Nav, String)> = vec![
                     (Nav::Tasks, tr("Tarefas").into()),
                     (Nav::Threads, tr("Threads").into()),
+                    (Nav::VoiceTools, tr("Voz").into()),
                     (Nav::Recordings, tr("Gravações").into()),
                     (Nav::Approvals, tr("Aprovações").into()),
                     (Nav::Schedules, tr("Triggers").into()),
@@ -940,9 +999,6 @@ impl eframe::App for WillApp {
         // Idioma da UI vem do snapshot (atualizado por `SettingsChanged`): salvar
         // a seção Geral troca todos os textos no quadro seguinte.
         crate::i18n::set_language(&self.snap.settings.general.language);
-        if self.voice.overlay_visible() {
-            crate::voice::overlay::show(ctx, &self.voice.overlay);
-        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -969,6 +1025,17 @@ impl eframe::App for WillApp {
             });
             self.toasts.show(&ctx);
             return;
+        }
+
+        // Paleta de busca (Cmd/Ctrl+P): busca nas mensagens de todas as threads.
+        if ctx.input_mut(|i| i.consume_shortcut(&crate::pages::quick_search::SHORTCUT)) {
+            self.pages.quick_search.toggle();
+        }
+        if let Some(p) = self.pages.quick_search.show(&ctx, &self.svc) {
+            self.pages
+                .threads
+                .jump_to_message(p.thread, p.turn_id, p.query);
+            self.nav = Nav::Threads;
         }
 
         // Ditado ("Falar"): segue vivo com qualquer página aberta.

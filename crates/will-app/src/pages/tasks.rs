@@ -2629,11 +2629,17 @@ mod tests {
             value_max: None,
         };
         // período: o dia de hoje
-        let (s, e) = (d(0) - chrono::Duration::hours(12), d(0) + chrono::Duration::hours(12));
+        let (s, e) = (
+            d(0) - chrono::Duration::hours(12),
+            d(0) + chrono::Duration::hours(12),
+        );
         // sem fim, começou há 40 dias, em andamento: tem que aparecer
         let eterna = row(d(-40), None, false);
         assert_eq!(eterna.state(now), State::Running);
-        assert!(eterna.touches(s, e), "tarefa em andamento sem fim sumiu do recorte");
+        assert!(
+            eterna.touches(s, e),
+            "tarefa em andamento sem fim sumiu do recorte"
+        );
         // sem fim e ainda não começou: só entra se começa dentro do período
         assert!(!row(d(3), None, false).touches(s, e));
         assert!(row(now, None, false).touches(s, e));

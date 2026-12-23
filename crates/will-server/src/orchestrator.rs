@@ -7,8 +7,8 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tracing::Instrument;
 use will_core::{
-    ApprovalDecision, ApprovalId, BrainHost, BrainTask, ClaudeTokenInfo, EngineDelta, Event,
-    Origin, ThreadHost, ThreadId, ThreadStatus, ThreadSummary, TurnId, TurnResult,
+    ApprovalDecision, ApprovalId, BrainHost, ClaudeTokenInfo, EngineDelta, Event, Origin,
+    ThreadHost, ThreadId, ThreadStatus, ThreadSummary, TurnId, TurnResult,
 };
 use will_engine::{EngineEvent, SendRequest};
 
@@ -92,6 +92,110 @@ impl Host {
             prompt: t.prompt.clone().unwrap_or_default(),
             born_prompt_hash: t.session_prompt_hash.clone(),
         }
+    }
+
+    pub async fn search_messages(
+        &self,
+        thread: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<serde_json::Value, String> {
+        use will_core::search::{search_any, snippet};
+        let scoped = !thread.trim().is_empty();
+        // Uma thread (a pedida) ou todas as não arquivadas (as 60 mais recentes, com teto de
+        // turnos por thread para a busca global continuar rápida).
+        let threads: Vec<ThreadSummary> = if scoped {
+            vec![self.resolve_thread(thread).await?]
+        } else {
+            let mut all = self.list_threads().await?;
+            all.retain(|t| t.status != ThreadStatus::Archived);
+            all.sort_by_key(|t| std::cmp::Reverse(t.last_activity_at));
+            all.truncate(60);
+            all
+        };
+        let per_thread: i64 = if scoped { 2000 } else { 600 };
+        let query = query.trim();
+        let mut ranked: Vec<(i32, i64, serde_json::Value)> = Vec::new();
+        let mut total_messages = 0usize;
+        for t in &threads {
+            let turns = self
+                .state
+                .storage
+                .list_turns(t.id, per_thread)
+                .await
+                .map_err(|e| e.to_string())?;
+            total_messages += turns.len();
+            let title = t.title.clone().unwrap_or_else(|| "(sem título)".into());
+            for (i, r) in turns.iter().enumerate() {
+                let answer = r.result_text.clone().unwrap_or_default();
+                let (mut score, mut who, mut text, mut hits): (
+                    i32,
+                    &str,
+                    String,
+                    std::collections::HashSet<usize>,
+                ) = (0, "", String::new(), Default::default());
+                if query.is_empty() {
+                    (who, text) = ("answer", answer.clone());
+                } else {
+                    for (w, tx) in [("user", &r.prompt), ("answer", &answer)] {
+                        if let Some((sc, h)) = search_any(query, tx) {
+                            if sc > score {
+                                (score, who, text, hits) = (sc, w, tx.clone(), h);
+                            }
+                        }
+                    }
+                    if who.is_empty() {
+                        continue;
+                    }
+                }
+                ranked.push((
+                    score,
+                    r.started_at.timestamp(),
+                    serde_json::json!({
+                        "thread_id": t.id.to_string(),
+                        "thread_title": title,
+                        "message_id": r.id.to_string(),
+                        "position": i + 1,
+                        "at": r.started_at.to_rfc3339(),
+                    "time_ago": will_core::search::time_ago(r.started_at, chrono::Utc::now()),
+                        "matched_in": who,
+                        "score": score,
+                        "snippet": if query.is_empty() { text.chars().take(240).collect::<String>() } else { snippet(&text, &hits, 160) },
+                        "next_step_hint": "opcional: para entender o que se falava em volta, chame message_context com este thread_id e message_id",
+                    }),
+                ));
+            }
+        }
+        // Ordem das mensagens: por faixas de relevância. Uma faixa junta o que pesa quase igual
+        // (até 20% abaixo do topo da faixa); dentro dela, a mais recente primeiro. Assim, com
+        // pesos parecidos, as conversas recentes vêm antes das antigas, sem um resultado fraco
+        // passar na frente de um forte só por ser novo.
+        ranked.sort_by_key(|(sc, at, _)| (std::cmp::Reverse(*sc), std::cmp::Reverse(*at)));
+        let mut banded: Vec<(i32, i64, serde_json::Value)> = Vec::with_capacity(ranked.len());
+        while !ranked.is_empty() {
+            let floor = ranked[0].0.max(1) * 8 / 10;
+            let end = ranked.iter().take_while(|r| r.0 >= floor).count().max(1);
+            let mut band: Vec<_> = ranked.drain(..end).collect();
+            band.sort_by_key(|(sc, at, _)| (std::cmp::Reverse(*at), std::cmp::Reverse(*sc)));
+            banded.extend(band);
+        }
+        let ranked = banded;
+        let found = ranked.len();
+        let items: Vec<serde_json::Value> = ranked.into_iter().take(limit).map(|x| x.2).collect();
+        let mut out = serde_json::json!({
+            "ranking": "faixas de relevância (pesos até 20% próximos do topo); dentro de cada faixa, a mais recente primeiro",
+            "scope": if scoped { "thread" } else { "all_threads" },
+            "threads_searched": threads.len(),
+            "total_messages": total_messages,
+            "found": found,
+            "messages": items,
+        });
+        if scoped {
+            out["thread_id"] = threads[0].id.to_string().into();
+            out["title"] = threads[0].title.clone().unwrap_or_default().into();
+            out["expand_search_hint"] = "opcional: se o resultado não foi satisfatório, chame search_messages de novo SEM o parâmetro `thread` para buscar em todas as threads (cada mensagem volta com o nome da sua thread)".into();
+        }
+        Ok(out)
     }
 
     /// Encontra uma thread por id (prefixo) ou por título (contém, sem diferenciar
@@ -311,7 +415,9 @@ impl ThreadHost for Host {
             .insert_questionnaire(thread, spec)
             .await
             .map_err(|e| e.to_string())?;
-        self.state.bus.emit(Event::QuestionnaireChanged { thread_id: thread });
+        self.state
+            .bus
+            .emit(Event::QuestionnaireChanged { thread_id: thread });
         Ok(id)
     }
 
@@ -613,58 +719,113 @@ pub struct UserBrain {
 
 #[async_trait]
 impl BrainHost for UserBrain {
-    async fn ask_brain(
-        &self,
-        prompt: &str,
-        new_thread: bool,
-        thread: Option<&str>,
-        title: Option<&str>,
-    ) -> Result<BrainTask, String> {
-        let t = match thread.map(str::trim).filter(|q| !q.is_empty()) {
-            Some(q) => {
-                let found = self.host.resolve_thread(q).await?;
-                self.host
-                    .state
-                    .voice_threads
-                    .write()
-                    .insert(self.user.clone(), found.id);
-                found
-            }
-            None => {
-                self.host
-                    .voice_thread_for(&self.user, new_thread, title)
-                    .await?
-            }
-        };
-        let author = format!("voz:{}", self.user);
-        tracing::debug!(thread_id = %t.id, user = %self.user, new_thread, "voz: pergunta encaminhada ao cérebro");
-        let turn_id = self
-            .host
-            .send_message_from(t.id, prompt, &[], Some(&author))
-            .await?;
-        Ok(BrainTask {
-            thread_id: t.id,
-            turn_id,
-        })
-    }
-    async fn brain_threads(&self) -> Result<Vec<ThreadSummary>, String> {
+    async fn search_threads(&self, query: &str, limit: usize) -> Result<serde_json::Value, String> {
+        use will_core::search::search_any;
         let mut list = self.host.list_threads().await?;
         list.retain(|t| t.status != ThreadStatus::Archived);
-        list.sort_by_key(|t| std::cmp::Reverse(t.last_activity_at));
-        Ok(list)
+        let query = query.trim();
+        let mut ranked: Vec<(i32, &ThreadSummary)> = list
+            .iter()
+            .filter_map(|t| {
+                if query.is_empty() {
+                    return Some((0, t));
+                }
+                let title = t.title.clone().unwrap_or_default();
+                let a = search_any(query, &title).map(|(s, _)| s * 3 / 2);
+                let b = search_any(query, t.summary.as_deref().unwrap_or("")).map(|(s, _)| s);
+                (a.is_some() || b.is_some()).then(|| (a.unwrap_or(0) + b.unwrap_or(0), t))
+            })
+            .collect();
+        ranked.sort_by_key(|(s, t)| (std::cmp::Reverse(*s), std::cmp::Reverse(t.last_activity_at)));
+        let found = ranked.len();
+        let items: Vec<serde_json::Value> = ranked
+            .into_iter()
+            .take(limit)
+            .map(|(score, t)| {
+                serde_json::json!({
+                    "thread_id": t.id.to_string(),
+                    "title": t.title.clone().unwrap_or_else(|| "(sem título)".into()),
+                    "summary": t.summary.clone().unwrap_or_default(),
+                    "score": score,
+                    "last_activity": t.last_activity_at.to_rfc3339(),
+                    "time_ago": will_core::search::time_ago(t.last_activity_at, chrono::Utc::now()),
+                    "working": t.pending > 0,
+                    "next_step_hint": "opcional: para ver o que foi dito nesta thread, chame search_messages com este thread_id e uma frase de busca",
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({"found": found, "threads": items}))
     }
-    async fn brain_busy(&self) -> bool {
-        let current = self
+
+    async fn search_messages(
+        &self,
+        thread: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<serde_json::Value, String> {
+        self.host.search_messages(thread, query, limit).await
+    }
+
+    async fn message_context(
+        &self,
+        thread: &str,
+        message_id: &str,
+        before: usize,
+        after: usize,
+        max_chars: usize,
+    ) -> Result<serde_json::Value, String> {
+        let t = self.host.resolve_thread(thread).await?;
+        let turns = self
             .host
             .state
-            .voice_threads
-            .read()
-            .get(&self.user)
-            .copied();
-        match current {
-            Some(id) => self.host.state.engine.pending(id) > 0,
-            None => false,
-        }
+            .storage
+            .list_turns(t.id, 2000)
+            .await
+            .map_err(|e| e.to_string())?;
+        let q = message_id.trim().to_lowercase();
+        let Some(idx) = turns
+            .iter()
+            .position(|r| r.id.to_string().to_lowercase().starts_with(&q))
+        else {
+            return Err(format!("mensagem {message_id} não encontrada nesta thread"));
+        };
+        let from = idx.saturating_sub(before);
+        let to = (idx + after + 1).min(turns.len());
+        let cut = |s: &str| -> String {
+            let s = s.trim();
+            if s.chars().count() <= max_chars {
+                s.to_string()
+            } else {
+                format!(
+                    "{}… [cortado]",
+                    s.chars().take(max_chars).collect::<String>()
+                )
+            }
+        };
+        let items: Vec<serde_json::Value> = turns[from..to]
+            .iter()
+            .enumerate()
+            .map(|(k, r)| {
+                serde_json::json!({
+                    "message_id": r.id.to_string(),
+                    "position": from + k + 1,
+                    "is_target": from + k == idx,
+                    "at": r.started_at.to_rfc3339(),
+                    "time_ago": will_core::search::time_ago(r.started_at, chrono::Utc::now()),
+                    "author": r.author.clone().unwrap_or_default(),
+                    "user": cut(&r.prompt),
+                    "answer": r.result_text.as_deref().map(cut).unwrap_or_else(|| if r.finished_at.is_none() { "(ainda respondendo)".into() } else { String::new() }),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "thread_id": t.id.to_string(),
+            "title": t.title.clone().unwrap_or_default(),
+            "total_messages": turns.len(),
+            "earlier_not_shown": from,
+            "later_not_shown": turns.len() - to,
+            "messages": items,
+        }))
     }
     fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.host.state.bus.subscribe()
