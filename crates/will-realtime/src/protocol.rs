@@ -66,9 +66,23 @@ pub fn tools_spec() -> Value {
                 "properties": {
                     "thread": { "type": "string", "description": "Opcional: thread_id (ou prefixo) ou título, vindo de search_threads. Omita para buscar em todas as threads." },
                     "query": { "type": "string", "description": "Frase de busca. Vazia = as mensagens mais recentes." },
-                    "limit": { "type": "integer", "description": "Máximo de mensagens (1 a 15, padrão 6)." }
+                    "limit": { "type": "integer", "description": "Máximo de mensagens (1 a 15, padrão 6)." },
+                    "last": { "type": "integer", "description": "Com `thread`: em vez de buscar, devolve as últimas N mensagens dessa thread (1 a 20), da mais recente para a mais antiga, com o texto completo. Use para ler a resposta mais nova." }
                 },
                 "required": ["query"]
+            }
+        },
+        {
+            "type": "function",
+            "name": "send_to_thread",
+            "description": "Envia uma mensagem/pergunta à thread indicada, para o agente dela responder. Envia e volta na hora: NÃO espere a resposta. Diga ao usuário que enviou; quando ele pedir, leia a resposta com search_messages (thread + last). Use só quando o usuário pedir para enviar.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "thread_id (ou prefixo) ou título, vindo de search_threads." },
+                    "message": { "type": "string", "description": "O texto completo a enviar à thread, claro e autossuficiente." }
+                },
+                "required": ["thread", "message"]
             }
         },
         {
@@ -93,7 +107,7 @@ pub fn tools_spec() -> Value {
 /// Instruções da persona + orientação fixa sobre as ferramentas (threads).
 pub fn instructions_with_tools(settings: &RealtimeSettings) -> String {
     format!(
-        "{}\n\nVocê é uma voz de conversa sobre o conteúdo das threads do usuário: só lê e conversa, não envia nada nem executa tarefas (se ele quiser agir numa thread, ele escreve no chat). Três ferramentas de leitura, em passos opcionais: 1) `search_threads` acha a thread pelo assunto; 2) `search_messages` acha as mensagens relevantes (numa thread ou, sem `thread`, em todas — se a busca na thread não satisfizer, expanda para todas); 3) `message_context` mostra o que se falava antes e depois de uma mensagem. Comece pelo passo mais barato que resolva e só desça se precisar, para não gastar contexto. Use frases de busca curtas com as palavras-chave que o usuário falou. Ao falar de quando algo aconteceu, use o campo `time_ago` (\"há 3 dias\"), nunca a data em formato técnico. Fale de forma natural e curta sobre o que leu; se não achou, diga que não achou em vez de inventar.",
+        "{}\n\nVocê é uma voz de conversa sobre o conteúdo das threads do usuário: conversa com ele sobre o que está nas threads e, quando ele pedir, envia uma mensagem a uma thread. Ferramentas de leitura, em passos opcionais: 1) `search_threads` acha a thread pelo assunto; 2) `search_messages` acha as mensagens relevantes (numa thread ou, sem `thread`, em todas — se a busca na thread não satisfizer, expanda para todas); 3) `message_context` mostra o que se falava antes e depois de uma mensagem. Para ler o que o agente respondeu por último numa thread, use `search_messages` com `thread` e `last` (ex.: last=3 traz as 3 últimas, da mais recente para trás). `send_to_thread` envia uma mensagem à thread: só envie quando o usuário pedir, depois diga que enviou e siga a conversa sem esperar; quando ele avisar que o agente respondeu, leia com `last`. Comece pelo passo mais barato que resolva e só desça se precisar, para não gastar contexto. Use frases de busca curtas com as palavras-chave que o usuário falou. Ao falar de quando algo aconteceu, use o campo `time_ago` (\"há 3 dias\"), nunca a data em formato técnico. Fale de forma natural e curta sobre o que leu; se não achou, diga que não achou em vez de inventar.",
         settings.instructions.trim()
     )
 }
@@ -342,6 +356,8 @@ pub fn classify(v: &Value) -> ServerEvent {
 #[serde(default)]
 pub struct ToolArgs {
     pub query: String,
+    pub message: String,
+    pub last: Option<usize>,
     pub thread: String,
     pub message_id: String,
     pub limit: Option<usize>,
@@ -400,10 +416,19 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["search_threads", "search_messages", "message_context"]
+            vec![
+                "search_threads",
+                "search_messages",
+                "send_to_thread",
+                "message_context"
+            ]
         );
         assert_eq!(
             s["tools"][2]["parameters"]["required"],
+            json!(["thread", "message"])
+        );
+        assert_eq!(
+            s["tools"][3]["parameters"]["required"],
             json!(["thread", "message_id"])
         );
         assert!(s.get("type").is_none());
@@ -424,7 +449,7 @@ mod tests {
         assert_eq!(s["audio"]["output"]["format"]["rate"], 24000);
         assert!(s.get("modalities").is_none());
         assert!(s.get("input_audio_format").is_none());
-        assert_eq!(s["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(s["tools"].as_array().unwrap().len(), 4);
     }
 
     #[test]

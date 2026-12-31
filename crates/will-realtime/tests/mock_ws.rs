@@ -43,6 +43,23 @@ impl BrainHost for FakeBrain {
             .push(format!("search_messages:{thread}:{query}:{limit}"));
         Ok(json!({"found": 0, "messages": []}))
     }
+    async fn last_messages(
+        &self,
+        thread: &str,
+        count: usize,
+        max_chars: usize,
+    ) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .push(format!("last_messages:{thread}:{count}:{max_chars}"));
+        Ok(json!({"messages": []}))
+    }
+    async fn send_to_thread(&self, thread: &str, message: &str) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .push(format!("send_to_thread:{thread}:{message}"));
+        Ok(json!({"sent": true}))
+    }
     async fn message_context(
         &self,
         thread: &str,
@@ -250,6 +267,14 @@ async fn handoff_flow_against_mock_server() {
             "{\"thread\":\"Vendas\",\"query\":\"deploy erro\"}",
         ),
         (
+            "search_messages",
+            "{\"thread\":\"Vendas\",\"query\":\"\",\"last\":99}",
+        ),
+        (
+            "send_to_thread",
+            "{\"thread\":\"Vendas\",\"message\":\"qual o status?\"}",
+        ),
+        (
             "message_context",
             "{\"thread\":\"Vendas\",\"message_id\":\"ab12\",\"before\":50}",
         ),
@@ -271,6 +296,8 @@ async fn handoff_flow_against_mock_server() {
         vec![
             "search_threads:vendas:15".to_string(),
             "search_messages:Vendas:deploy erro:6".to_string(),
+            "last_messages:Vendas:20:1500".to_string(),
+            "send_to_thread:Vendas:qual o status?".to_string(),
             "message_context:Vendas:ab12:10:2:1500".to_string(),
         ]
     );
@@ -281,7 +308,7 @@ async fn handoff_flow_against_mock_server() {
     let output: Value = serde_json::from_str(st["item"]["output"].as_str().unwrap()).unwrap();
     assert_eq!(output["status"], "error");
     expect_type(&mut in_rx, "response.create").await;
-    assert_eq!(brain.calls.lock().len(), 3);
+    assert_eq!(brain.calls.lock().len(), 5);
 
     // 7) Áudio de saída (nome GA) → AudioOut::Pcm; transcrição → storage.
     let pcm_out = vec![1u8, 2, 3, 4, 5, 6];

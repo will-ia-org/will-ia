@@ -102,6 +102,21 @@ pub trait BrainHost: Send + Sync {
         query: &str,
         limit: usize,
     ) -> Result<serde_json::Value, String>;
+    /// Últimas `count` mensagens de uma thread (da mais recente para a mais antiga), com o texto
+    /// (cortado em `max_chars`), para a voz ler o que foi respondido.
+    async fn last_messages(
+        &self,
+        thread: &str,
+        count: usize,
+        max_chars: usize,
+    ) -> Result<serde_json::Value, String>;
+    /// Envia `message` à thread (id/prefixo ou título) como pedido do usuário e **volta na hora**:
+    /// não espera a resposta do agente (o usuário pede a leitura depois).
+    async fn send_to_thread(
+        &self,
+        thread: &str,
+        message: &str,
+    ) -> Result<serde_json::Value, String>;
     /// 3) Contexto local: `before` mensagens antes e `after` depois de `message_id`.
     async fn message_context(
         &self,

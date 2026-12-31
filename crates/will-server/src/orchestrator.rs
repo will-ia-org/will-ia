@@ -94,6 +94,69 @@ impl Host {
         }
     }
 
+    /// Últimas `count` mensagens (turnos) de uma thread, da mais recente para a mais antiga.
+    pub async fn last_messages(
+        &self,
+        thread: &str,
+        count: usize,
+        max_chars: usize,
+    ) -> Result<serde_json::Value, String> {
+        let t = self.resolve_thread(thread).await?;
+        let total = self
+            .state
+            .storage
+            .count_turns(t.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut turns = self
+            .state
+            .storage
+            .list_turns_page(t.id, count as i64, 0)
+            .await
+            .map_err(|e| e.to_string())?;
+        turns.reverse();
+        let cut = |s: &str| -> String {
+            let s = s.trim();
+            if s.chars().count() <= max_chars {
+                s.to_string()
+            } else {
+                format!(
+                    "{}… [cortado]",
+                    s.chars().take(max_chars).collect::<String>()
+                )
+            }
+        };
+        let now = chrono::Utc::now();
+        let items: Vec<serde_json::Value> = turns
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let running = r.finished_at.is_none();
+                let answer = r.result_text.clone().unwrap_or_default();
+                serde_json::json!({
+                    "n": i + 1,
+                    "message_id": r.id.to_string(),
+                    "at": r.started_at.to_rfc3339(),
+                    "time_ago": will_core::search::time_ago(r.started_at, now),
+                    "user": cut(&r.prompt),
+                    "answer": if running && answer.is_empty() { "(o agente ainda está respondendo)".to_string() } else { cut(&answer) },
+                    "snippet": cut(&answer).chars().take(200).collect::<String>(),
+                    "still_working": running,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "scope": "last_messages",
+            "order": "da mais recente (n=1) para a mais antiga",
+            "thread_id": t.id.to_string(),
+            "title": t.title.clone().unwrap_or_default(),
+            "total_messages": total,
+            "returned": items.len(),
+            "messages": items,
+            "next_step_hint": "opcional: para ver o entorno de uma delas, chame message_context com este thread_id e o message_id",
+        }))
+    }
+
     pub async fn search_messages(
         &self,
         thread: &str,
@@ -764,6 +827,36 @@ impl BrainHost for UserBrain {
         limit: usize,
     ) -> Result<serde_json::Value, String> {
         self.host.search_messages(thread, query, limit).await
+    }
+
+    async fn last_messages(
+        &self,
+        thread: &str,
+        count: usize,
+        max_chars: usize,
+    ) -> Result<serde_json::Value, String> {
+        self.host.last_messages(thread, count, max_chars).await
+    }
+
+    async fn send_to_thread(
+        &self,
+        thread: &str,
+        message: &str,
+    ) -> Result<serde_json::Value, String> {
+        let t = self.host.resolve_thread(thread).await?;
+        let author = format!("voz:{}", self.user);
+        let turn_id = self
+            .host
+            .send_message_from(t.id, message, &[], Some(&author))
+            .await?;
+        tracing::info!(thread_id = %t.id, user = %self.user, "voz: mensagem enviada à thread (sem esperar a resposta)");
+        Ok(serde_json::json!({
+            "sent": true,
+            "thread_id": t.id.to_string(),
+            "title": t.title.clone().unwrap_or_default(),
+            "turn_id": turn_id.to_string(),
+            "note": "enviado; o agente da thread vai responder em segundo plano. Diga ao usuário que enviou e NÃO espere: quando ele pedir, leia a resposta com search_messages (thread + last).",
+        }))
     }
 
     async fn message_context(

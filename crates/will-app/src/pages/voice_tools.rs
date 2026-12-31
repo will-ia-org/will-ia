@@ -40,6 +40,7 @@ fn tool_label(tool: &str) -> &'static str {
         "search_threads" => tr("Buscar threads"),
         "search_messages" => tr("Buscar mensagens"),
         "message_context" => tr("Contexto da mensagem"),
+        "send_to_thread" => tr("Enviar à thread"),
         _ => tr("Ferramenta"),
     }
 }
@@ -97,6 +98,25 @@ fn summarize(tool: &str, r: &Value) -> (String, Vec<Row>) {
                 .collect();
             (trf("{} thread(s) encontrada(s)", &[&n(r, "found")]), rows)
         }
+        "search_messages" if s(r, "scope") == "last_messages" => {
+            let rows = items("messages")
+                .iter()
+                .map(|m| Row {
+                    tag: format!("#{} · {}", n(m, "n"), s(m, "time_ago")),
+                    title: short(&s(m, "user"), 110),
+                    body: short(&s(m, "answer"), 200),
+                    score: None,
+                    target: false,
+                })
+                .collect();
+            (
+                trf(
+                    "Últimas {} mensagem(ns) de “{}”",
+                    &[&items("messages").len(), &s(r, "title")],
+                ),
+                rows,
+            )
+        }
         "search_messages" => {
             let rows = items("messages")
                 .iter()
@@ -116,6 +136,13 @@ fn summarize(tool: &str, r: &Value) -> (String, Vec<Row>) {
             (
                 trf("{} mensagem(ns) em {}", &[&n(r, "found"), &scope]),
                 rows,
+            )
+        }
+        "send_to_thread" => {
+            let msg = s(r, "title");
+            (
+                trf("Enviado para “{}” (sem esperar a resposta)", &[&msg]),
+                vec![],
             )
         }
         "message_context" => {
@@ -141,6 +168,7 @@ fn tool_color(tool: &str) -> egui::Color32 {
     match tool {
         "search_threads" => egui::Color32::from_rgb(70, 130, 230),
         "search_messages" => egui::Color32::from_rgb(160, 100, 220),
+        "send_to_thread" => egui::Color32::from_rgb(230, 120, 60),
         _ => egui::Color32::from_rgb(40, 170, 160),
     }
 }
@@ -433,6 +461,8 @@ impl VoiceToolsPage {
                             ui.horizontal_wrapped(|ui| {
                                 for (k, label) in [
                                     ("query", tr("busca")),
+                                    ("message", tr("mensagem enviada")),
+                                    ("last", tr("últimas")),
                                     ("thread", tr("thread")),
                                     ("message_id", tr("mensagem")),
                                     ("before", tr("antes")),

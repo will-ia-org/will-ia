@@ -600,7 +600,7 @@ impl SessionRunner {
         if !self.session_updated.load(Ordering::SeqCst) {
             // Erro antes do `session.updated`: a configuração foi rejeitada e a sessão
             // seguiu com os padrões do servidor (sem persona, sem ferramentas).
-            let msg = format!("configuração da sessão rejeitada pela OpenAI ({message}). A voz funciona, mas SEM persona e SEM ferramentas (search_threads, search_messages, message_context). Corrija em Configurações › Voz e reinicie a voz.");
+            let msg = format!("configuração da sessão rejeitada pela OpenAI ({message}). A voz funciona, mas SEM persona e SEM ferramentas (search_threads, search_messages, send_to_thread, message_context). Corrija em Configurações › Voz e reinicie a voz.");
             tracing::error!(session_id = self.id, code = ?code, param = ?param, error = %message, "realtime: configuração da sessão rejeitada (sem persona/ferramentas)");
             self.mgr.deps.bus.log("error", "realtime", msg.clone());
             self.mgr.deps.bus.emit(will_core::Event::Notification {
@@ -684,15 +684,34 @@ impl SessionRunner {
             user: owner.clone(),
         });
         let output = match name {
-            "search_threads" | "search_messages" | "message_context" => {
+            "search_threads" | "search_messages" | "message_context" | "send_to_thread" => {
                 match proto::parse_tool_args(arguments) {
                     Ok(a) => {
                         let host = &self.mgr.deps.host;
                         let limit = a.limit.unwrap_or(6).clamp(1, 15);
                         let res = match name {
                             "search_threads" => host.search_threads(&a.query, limit).await,
-                            "search_messages" => {
-                                host.search_messages(&a.thread, &a.query, limit).await
+                            "search_messages" => match a.last {
+                                Some(n) if !a.thread.trim().is_empty() => {
+                                    host.last_messages(
+                                        &a.thread,
+                                        n.clamp(1, 20),
+                                        a.max_chars.unwrap_or(1500).clamp(200, 6000),
+                                    )
+                                    .await
+                                }
+                                Some(_) => {
+                                    Err("`last` precisa de `thread` (vem de search_threads)"
+                                        .to_string())
+                                }
+                                None => host.search_messages(&a.thread, &a.query, limit).await,
+                            },
+                            "send_to_thread" => {
+                                if a.thread.trim().is_empty() || a.message.trim().is_empty() {
+                                    Err("informe `thread` e `message`".to_string())
+                                } else {
+                                    host.send_to_thread(&a.thread, &a.message).await
+                                }
                             }
                             _ => {
                                 if a.thread.trim().is_empty() || a.message_id.trim().is_empty() {
